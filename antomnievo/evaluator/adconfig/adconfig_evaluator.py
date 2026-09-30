@@ -14,39 +14,44 @@ from antomnievo.model.system_result import SystemResult
 logger = logging.getLogger(__name__)
 
 
-_ADCONFIG_SCORING_CRITERIA = """\
-Ad-Config Change Deterministic Score — delegated to the business project's
-`scripts/evaluate.py`, which shells out to the project's own eval pipeline
-(run_offline.py). The deterministic stage scores with NO LLM.
+_ADCONFIG_SCORING_CRITERIA_DETERMINISTIC = """\
+Ad-Config Change Accuracy (strict pass/fail, deterministic — no LLM):
 
-## What's compared
 The predicted `textproto_edit_result` (config_name / base_config_version /
-target_config / edit_descriptions) vs the gold `expected.artifact.changes[0]`.
-Both are parsed as protobuf (via a pre-built schema manifest's descriptors) and
-compared field-by-field — strict equality (different_paths / missing_paths /
-unexpected_paths all empty ⇒ equal).
+target_config / edit_descriptions) is compared against the gold
+`expected.artifact.changes[0]`. Both are parsed as protobuf and compared
+field-by-field with strict equality.
 
-## Score (per case, ∈ [0,1])
-- 1.0 = the produced config matches the gold exactly (correct config_name,
-  base_version, app/env, target_type, AND the edited target_config).
-- 0.0 = no artifact produced (漏改 — agent blocked / baseline unreadable /
-  MCP unavailable) OR a wrong/extra edit (错改 / 多改).
+- 1.0 = exact match: correct config_name, base_version, app/env, target_type,
+  AND the edited target_config.
+- 0.0 = no artifact produced (missed edit — agent blocked, baseline unreadable,
+  or MCP unavailable) OR any wrong/extra edit (wrong field value, missing field,
+  unexpected field).
 
-## reason
-From the project evaluator's per-case detail:
-- success: "all N expected change(s) produced and match (M predicted)".
-- failure: names which field is missing / wrong-value / unexpected.
-- ("轨迹为空" reason ⇒ a harness bug, not a real 0.)
+The per-case `reason` names which field is missing / wrong-valued / unexpected.
+"""
 
-## Mechanism notes (for the proposer)
-- Deterministic stage = `nl_config_accuracy` (strict protobuf equality); fast, no
-  model key / MCP needed.
-- A pre-built schema manifest is a FIXED input (the cases carry `code_version`
-  only in replay context, not as a structured change field; without the manifest
-  the schema-source stage fails). It's not something the agent/tunable-artifacts control.
-- The full `all` stage (LLM process-judge + semantic + runtime) exists but is too
-  slow for the optimization loop; its `runtime` dimension is low because the agent
-  correctly does NOT push the release offline — that's expected, not a defect.
+_ADCONFIG_SCORING_CRITERIA_ALL = """\
+Ad-Config Change Score (eval-stage=all; per case a 0-100 score, reported in [0,1]).
+
+Three additive components:
+
+- Correctness (55, dominant): 55 if the predicted `textproto_edit_result`
+  (config_name / base_config_version / target_config / edit_descriptions)
+  matches the gold `expected.artifact.changes[0]` under strict protobuf
+  field-by-field equality — a semantic LLM judge may rescue strict-fail
+  mismatches that are semantically equivalent; 0 otherwise (no artifact
+  produced, or any wrong / missing / extra field).
+- Process judge (30): an LLM judge grades the run trajectory —
+  trajectory_quality (<=15), missing_info_handling (<=5), error_handling (<=10).
+  Partial credit: a case with a wrong config can still score up to 0.45 here.
+- Runtime (15): latency band (<=10: <=3min -> 10, <=5min -> 7, <=8min -> 4,
+  <=10min -> 1, else 0) + total-token band (<=5: <=1.1M -> 5, <=1.75M -> 4,
+  <=2.1M -> 3, <=2.25M -> 1, else 0). Faster runs with fewer tokens score more.
+
+The per-case `reason` is the LLM judge's reason when available, else the
+field-level accuracy failure detail (which field is missing / wrong / unexpected).
+
 """
 
 
@@ -56,10 +61,13 @@ class AdConfigEvaluator(Evaluator):
 
     Overrides ``evaluate_batch`` to run ONE ``evaluate.py`` subprocess per batch
     (reads ``--predictions`` predictions.jsonl + ``--cases`` gold cases, writes
-    ``eval.json`` / ``details.jsonl``), then reads ``details.jsonl`` back and builds
-    an :class:`EvaluationResult` per data_id. Default stage is ``deterministic``
-    (no LLM) — fast enough for the optimization loop; ``all`` (LLM judges + runtime)
-    is available but expensive.
+    ``<output>/<run_id>/eval_summary.json`` / ``eval_results.jsonl``), then reads
+    ``eval_results.jsonl`` back and builds an :class:`EvaluationResult` per data_id.
+    Default stage is ``all`` (accuracy + LLM process judge + runtime — matches the
+    business project's own default); ``deterministic`` (no LLM) is the cheap option
+    for smoke runs. evaluate.py exits 0 even when the score is below threshold
+    (a threshold-miss is a valid result, not a failure); rc!=0 means the eval
+    pipeline itself failed.
     """
 
     def __init__(
@@ -69,9 +77,9 @@ class AdConfigEvaluator(Evaluator):
         python_path: str,
         schema_manifest: str | None = None,
         adrtbcore_repo: str | None = None,
-        eval_stage: str = "deterministic",
+        eval_stage: str = "all",
         accuracy_threshold: float | None = None,
-        timeout: int = 1800,
+        timeout: int = 3700,
         extra_args: list[str] | None = None,
     ):
         """
@@ -88,11 +96,13 @@ class AdConfigEvaluator(Evaluator):
                 project's cases shape).
             adrtbcore_repo: project source repo for ``--adrtbcore-repo`` (schema source
                 autofill / fallback). ``None`` → omit.
-            eval_stage: ``deterministic`` (default, no LLM) or ``all`` (LLM process-judge
-                + semantic + runtime; expensive). The optimization loop uses deterministic.
+            eval_stage: ``all`` (default; accuracy + LLM process-judge + semantic +
+                runtime — matches the business project's DEFAULT_EVAL_STAGE) or
+                ``deterministic`` (no LLM; cheap, for smoke runs).
             accuracy_threshold: optional ``--accuracy-threshold`` override.
-            timeout: subprocess timeout seconds (deterministic is usually fast; budget
-                generously for ``all``).
+            timeout: subprocess timeout seconds. Must exceed the inner run_offline.py
+                timeout (3600s) so slow ``all``-stage runs (LLM judges per case)
+                finish; default 3700.
             extra_args: extra CLI args appended to the evaluate.py command.
         """
         super().__init__()
@@ -106,7 +116,9 @@ class AdConfigEvaluator(Evaluator):
         self.extra_args = list(extra_args or [])
 
     def scoring_criteria(self) -> str:
-        return _ADCONFIG_SCORING_CRITERIA
+        if self.eval_stage == "deterministic":
+            return _ADCONFIG_SCORING_CRITERIA_DETERMINISTIC
+        return _ADCONFIG_SCORING_CRITERIA_ALL
 
     async def _evaluate(self, data_inst: DataInst, system_result: SystemResult) -> EvaluationResult:
         # Batch-subprocess path: the optimizer calls evaluate_batch with output_dir +
@@ -127,13 +139,16 @@ class AdConfigEvaluator(Evaluator):
         cases_path: str,
         **kwargs,
     ) -> list[EvaluationResult]:
-        """Run evaluate.py for the batch under one subprocess, then read details.jsonl.
+        """Run evaluate.py for the batch under one subprocess, then read eval_results.jsonl.
 
         The caller (an ``Optimizer`` subclass) passes ``predictions_path`` (the
         System's ``<gen_dir>/predictions.jsonl``), ``cases_path`` (the batch cases
         jsonl with FULL rows + gold), and ``output_dir`` (isolated per candidate per
         batch). ``system_results`` is NOT consumed — scoring reads the predictions
         file (authoritative).
+
+        A fixed ``--run-id eval`` is passed so the result path is deterministic:
+        evaluate.py writes ``<output_dir>/eval/eval_results.jsonl`` (+ eval_summary.json).
         """
         if not data_list:
             return []
@@ -143,6 +158,7 @@ class AdConfigEvaluator(Evaluator):
             "--predictions", predictions_path,
             "--cases", cases_path,
             "--output", output_dir,
+            "--run-id", "eval",
             "--eval-stage", self.eval_stage,
         ]
         if self.schema_manifest:
@@ -169,7 +185,7 @@ class AdConfigEvaluator(Evaluator):
             stderr = proc.stderr.decode(errors="replace")[:3000] if proc.stderr else ""
             logger.error("ad-config evaluate failed rc=%s: %s", proc.returncode, stderr)
 
-        details_by_id = self._read_details(Path(output_dir) / "details.jsonl")
+        details_by_id = self._read_details(Path(output_dir) / "eval" / "eval_results.jsonl")
         metric_name = "ad_config_deterministic" if self.eval_stage == "deterministic" else f"ad_config_{self.eval_stage}"
 
         results: list[EvaluationResult] = []

@@ -13,6 +13,7 @@ CLAUDE.md
 task/
 .DS_Store
 config/
+logs/
 
 # Visualizer (前端)
 visualizer/node_modules/

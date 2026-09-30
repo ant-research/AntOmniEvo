@@ -64,13 +64,33 @@ def _raise_required(field: str) -> str:
     raise SystemExit(f"config missing required field: {field} — fill it in your YAML config (run --check-config to recheck)")
 
 
+# YAML system.* keys mirrored into <workspace>/run.env (credentials + model
+# selection). The System scrubs these keys from the subprocess shell env so
+# run.env stays the single source of truth.
+_RUN_ENV_KEY_MAP = (
+    ("theta_api_key", "THETA_API_KEY"),
+    ("iam_token", "IAM_TOKEN"),
+    ("model_name", "AD_CONFIG_MODEL_NAME"),
+    ("model_provider", "AD_CONFIG_MODEL_PROVIDER"),
+    ("openai_api_key", "OPENAI_API_KEY"),
+    ("openai_base_url", "OPENAI_BASE_URL"),
+)
+
+
 def _materialize_run_env(workspace_dir: str, system_cfg: dict) -> str:
-    """Write theta_api_key + iam_token (from the YAML) to <workspace>/run.env so
+    """Write the YAML ``system`` secrets + model selection to <workspace>/run.env so
     generate.py can load them via --env-file (the System reads run.env, not
-    .env.local). One source of truth = the YAML."""
+    .env.local). One source of truth = the YAML.
+
+    Model selection keys (all optional): ``model_name`` → AD_CONFIG_MODEL_NAME
+    (falls back to the business repo's DEFAULT_MODEL when unset),
+    ``model_provider`` → AD_CONFIG_MODEL_PROVIDER (``theta`` default, ``openai``
+    for an OpenAI-compatible endpoint — then ``openai_api_key`` /
+    ``openai_base_url`` are required by the agent).
+    """
     path = os.path.join(workspace_dir, "run.env")
     lines: list[str] = []
-    for yaml_key, env_key in (("theta_api_key", "THETA_API_KEY"), ("iam_token", "IAM_TOKEN")):
+    for yaml_key, env_key in _RUN_ENV_KEY_MAP:
         v = (system_cfg or {}).get(yaml_key)
         if v:
             lines.append(f"{env_key}={v}")
@@ -91,6 +111,12 @@ async def _run(cfg: dict) -> None:
     generate_script = system_cfg.get("generate_script", f"{repo}/scripts/generate.py")
     evaluate_script = system_cfg.get("evaluate_script", f"{repo}/scripts/evaluate.py")
     run_env_file = _materialize_run_env(workspace_dir, system_cfg)
+    logger.info(
+        "system model: name=%s provider=%s (run.env=%s)",
+        system_cfg.get("model_name") or "<business-repo DEFAULT_MODEL>",
+        system_cfg.get("model_provider") or "theta(default)",
+        run_env_file,
+    )
     agent_src = cfg.get("agent_src", f"{repo}/src/module_peizhiagent")
     schema_manifest = cfg.get(
         "schema_manifest",
@@ -140,7 +166,7 @@ async def _run(cfg: dict) -> None:
     evaluator = AdConfigEvaluator(
         evaluate_script=evaluate_script, python_path=python,
         schema_manifest=schema_manifest, adrtbcore_repo=adrtb,
-        eval_stage=system_cfg.get("eval_stage", "deterministic"),
+        eval_stage=system_cfg.get("eval_stage", "all"),
     )
 
     all_insts = await load_adconfig_dataset(cases, max_samples=train_max + val_max)

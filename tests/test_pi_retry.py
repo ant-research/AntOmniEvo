@@ -65,6 +65,8 @@ def _degenerate_trajectory() -> Trajectory:
         ("Error: 503 Service Unavailable", "retryable"),
         ("overloaded. Please retry.", "retryable"),
         ("gateway timeout from upstream", "retryable"),
+        # observed in production (iter-18 log)
+        ("LLM call failed: Connection error.", "retryable"),
         ("antchat 401 服务未授权", "fatal"),
         ("403 Forbidden: invalid api key", "fatal"),
         ("NameError: name '_x' is not defined", "unknown"),
@@ -287,3 +289,38 @@ def test_single_trailing_empty_span_tolerated():
 
     assert sleep_mock.await_count == 0
     assert traj.errors == []
+
+
+# ---- subprocess lifecycle: timeout must kill + reap the Pi process ----
+
+def test_timeout_kills_and_reaps_pi_subprocess():
+    """Regression: ``wait_for(communicate(), timeout)`` abandoning the coroutine
+    leaves the Pi subprocess running (observed in production: a stuck Pi lived
+    13.5h under the optimizer). On timeout the wrapper must kill + reap it and
+    still raise TimeoutError."""
+    import antomnievo.proposer.utils.pi_coding_agent_utils as u
+
+    class _FakeProc:
+        def __init__(self):
+            self.returncode = None
+            self.killed = False
+            self.reaped = False
+
+        async def communicate(self):
+            await asyncio.Future()  # hangs forever — simulates a stuck Pi
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self):
+            self.reaped = True
+            return self.returncode
+
+    proc = _FakeProc()
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m", timeout=0.05)
+    with patch.object(u.asyncio, "create_subprocess_exec", new=AsyncMock(return_value=proc)):
+        with pytest.raises(TimeoutError):
+            asyncio.run(u.invoke_pi_coding_agent("p", "/tmp", cfg))
+    assert proc.killed
+    assert proc.reaped

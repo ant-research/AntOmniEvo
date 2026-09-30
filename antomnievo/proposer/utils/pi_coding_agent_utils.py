@@ -84,6 +84,8 @@ _RETRYABLE_MARKERS: tuple[str, ...] = (
     "retry-after", "retry_after", "overloaded", "service unavailable",
     "temporarily unavailable", "try again", "502", "503", "504",
     "bad gateway", "gateway timeout",
+    # network/transport failure actually observed in production (iter-18 log).
+    "connection error",
 )
 # Substrings that mark a non-transient auth/permission failure. Checked first:
 # if any is present the error is 'fatal' regardless of concurrent retryable
@@ -210,9 +212,22 @@ async def invoke_pi_coding_agent(
         stderr=asyncio.subprocess.PIPE,
         env=env,
     )
-    stdout, stderr = await asyncio.wait_for(
-        process.communicate(), timeout=config.timeout
-    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=config.timeout
+        )
+    except (TimeoutError, asyncio.CancelledError):
+        # wait_for / task cancellation abandons communicate() but leaves the Pi
+        # subprocess running — without an explicit kill the orphan lingers under
+        # the optimizer indefinitely (observed: a stuck Pi survived 13.5h).
+        # Kill + reap, then propagate the original exception unchanged.
+        if process.returncode is None:
+            process.kill()
+        try:
+            await asyncio.shield(process.wait())
+        except Exception:
+            pass
+        raise
     if process.returncode != 0:
         stderr_msg = stderr.decode() if stderr else "(no stderr output)"
         stdout_msg = stdout.decode() if stdout else "(no stdout output)"

@@ -1,99 +1,278 @@
-from antomnievo.model.tunable_artifact_schema import FileSchema, FolderSchema, TunableArtifactSchema
+"""Tunable artifact definition for peizhiagent (the ad-config-change agent).
 
-_ADCONFIG_AGENT_ARTIFACT_DESCRIPTION = """\
-The ad-config agent's tunable behavior package (`agents/`). The agent turns a
-natural-language config-change request (offline-replay baseline: a config base
-version + a source-code revision) into a structured config edit
-(`textproto_edit_result`), stopping at a human-in-the-loop gate before any
-release/push.
+The tunable artifact set = the user-confirmed tunable file set (19 entries, paths relative to
+`src/module_peizhiagent/`):
+  agents/starter_agent.py  main prompt + agent assembly (tools/MCP/knowledge-base wiring), `agent = builder.build()`
+  agents/tools/            business tools (config read/edit/artifact/ticket/retrieval, 15 files)
+  agents/skills/           skill prompts (ad-search-pos SKILL.md + reference docs)
+  agents/knowledge/        jsonl knowledge-base loader
+  knowledge_data/<15 curated files>  evolvable knowledge-data corpus (rules/recipes/docs/change_records/
+                           field_semantics(.jsonl+.md)/small md; per-file entries, see in-tree descriptions)
 
-Subpackages:
-- `starter_agent.py` — agent entry/builder + system prompt.
-- `tools/` — the `@function_tool` wrappers + the adconfig MCP client (programmatic
-  read/edit of the real baseline + release ticket). The agent's real read/edit
-  flow goes through these, NOT raw LLM-exposed MCP tools.
-- `modules/` — workspace (LocalWorkspace / sandbox-transport VFS), safe MCP,
-  config-data review, progress.
-- `skills/` — domain skills (e.g. ad-search-pos).
-- `knowledge/`, `utils/`, `workspace/` — knowledge loading, mcp host / mist /
-  env, run-context / identity / settings.
+Non-tunable (stays in the runtime module, not part of the candidate, invisible to the proposer):
+  agents/modules/, agents/workspace/, agents/utils/, config/,
+  the derived index layer of knowledge_data/ (*_code.jsonl code indexes, understand-anything/ graph,
+  config_field_registry.jsonl — all generated from source/upstream data by scripts; non-tunable),
+  main.py / app.py / solution.py / runtime_env.py / logservice/ (platform bootstrap)
 
-## Constraints (keep when mutating)
-- **No redundancy / no contradiction** across files: a rule/convention lives in ONE
-  canonical place; resolve contradictions by choosing one. Each general statement
-  paired with a concrete example.
-- **Generalize across ad-config types**: the agent edits many config types
-  (algoCommonTableConfigText / dedupConfigMappingsText / creativeStyleConfigText /
-  rawSortConfigText / …). A fix must transfer to unseen config types, not hardcode
-  one. State the method; illustrate with ONE concrete config.
-- **Code stays importable**: after any change,
-  `python -c "from module_peizhiagent.agents.starter_agent import agent"` must
-  still succeed (eddy builds the model/MCP at import). Don't break imports /
-  signatures / builder wiring.
-- **Preserve the tool flow + HITL gate**: keep `record_requirement_understanding`
-  → investigate (knowledge/source/MCP baseline read) → `record_evidence_proof` /
-  `record_config_hypotheses` → `finalize_textproto_change_draft` → STOP at the
-  release HITL gate (`create_release_ticket` is NOT auto-executed offline).
-- **Don't weaken run prerequisites**: keep sandbox-transport + MCP identity/permission
-  assumptions intact. A run that produces no artifact (`prediction_present=False`)
-  is a 0 / 漏改, NOT a crash — don't mask it.
-- **Don't couple to a single test case / value**: rules about base_version /
-  target values must be data-driven from the case gold, never hardcoded.
-
-## Non-tunable (do NOT mutate — runtime/base, not behavior)
-`config/`, `main.py`/`app.py`/`solution.py` (platform wiring), `knowledge_data/*.jsonl`
-(heavy non-behavior data), `runtime_env`, the eddy/arec/antmcp SDK. Only the
-`agents/` tunable package above is the tunable artifact.
+A candidate's artifact_dir layout = the package-relative path tree above; at eval time the
+tunable entries are substituted back into the runtime checkout one by one (knowledge_data is
+symlinked back to the source as a per-file symlink forest; replacing a tunable file only touches
+the symlink, so the source data stays safe).
 """
 
-_ADCONFIG_STARTER_AGENT_DESCRIPTION = """\
-The agent entry/builder + system prompt. Constructs the eddy agent (model, MCP,
-tools, workspace, system prompt). Import-time builds model/MCP — keep it
-importable (eddy builds at import). The system prompt encodes the config-change
-workflow + decision rules; edits here change the agent's behavior directly."""
+from antomnievo.model.tunable_artifact_schema import FileSchema, FolderSchema, TunableArtifactSchema
 
-_ADCONFIG_TOOLS_DESCRIPTION = """\
-@function_tool wrappers + the adconfig MCP client. The agent's real read/edit
-flow goes through these (programmatic MCP calls), not raw LLM-exposed MCP tools.
-Keep tool signatures + the MCP call/transport intact when mutating."""
+_CONSTRAINTS = """\
+Mutation constraints (the proposer must obey):
+- No redundancy, no contradiction: state each rule in exactly one place; prompt sections, tool
+   docstrings, and knowledge_data content must not contradict each other.
 
-_ADCONFIG_MODULES_DESCRIPTION = """\
-Workspace / safe MCP / config-data review / progress modules. Includes the
-eval-mode sandbox-transport + skill_only_workspace (the VFS the write-type agent
-needs to produce artifacts). Don't break the eval-mode VFS path."""
+knowledge_data data-specific constraints:
+- Every jsonl line must be a valid JSON object with complete fields (see each file's description
+   for the format); after editing, self-check with e.g.
+   `python -c "import json;[json.loads(l) for l in open(f)]"`.
+- Adding knowledge = appending lines/sections; for large files (field_semantics.jsonl)
+   use scripted partial edits (grep/sed/python), never rewrite the whole file.
+"""
 
-_ADCONFIG_SKILLS_DESCRIPTION = """\
-Domain skills (e.g. ad-search-pos). Skill files are tunable behavior; keep them
-general + importable."""
+_KB_JSONL_FORMAT = (
+    "jsonl line format: {\"id\": \"<unique id>\", \"content\": \"<retrieval & display text>\", "
+    "\"metadata\": {\"type\":..., \"title\":..., \"source_rel_path\":..., \"heading_path\":..., "
+    "\"tags\":[...], ...}}; the loader relies on metadata keys id/type/title/repo/source_rel_path/"
+    "heading_path/field_name/config_key/tags for filtering and scoring — new lines must carry "
+    "all of them."
+)
 
-_ADCONFIG_KNOWLEDGE_DESCRIPTION = """\
-Knowledge loading helpers (jsonl/pcsv readers for config field registry, adrtbcore
-/adexchange code & docs, understand-anything graph). The agent's retrieval
-calls these to load `knowledge_data/*.jsonl` at runtime; if the agent consistently
-retrieves the WRONG config (e.g. returns a sibling config ranking higher than the
-requested one), the fix lives HERE — loader query logic, ranking, filtering,
-or search over which knowledge file to open. Keep importable + general."""
+_FIELD_SEMANTICS_FORMAT = (
+    "jsonl line format: {\"type\":\"config_field_semantic\", \"repo\", \"proto_file\", \"message_path\", "
+    "\"message_name\", \"message_comment\", \"field_name\", \"field_type\", \"field_number\", "
+    "\"is_repeated\", \"is_map\", \"is_deprecated\", \"comment\", \"yuque_links\", "
+    "\"field_category\", \"business_description\"}; tools search by repo+field_name etc. — "
+    "no field may be missing."
+)
 
-_ADCONFIG_UTILS_DESCRIPTION = """\
-Supporting utilities (mcp_host, mist, env, config_data_chain, debug_logger,
-output_summary, etc.). Infrastructure code the agent's tools depend on. Keep
-importable + general; don't hardcode one config type or test case."""
+_PEIZHIAGENT_ARTIFACTS_DESCRIPTION = (
+    "The tunable behavior surface of the ad-config-change agent (peizhiagent).\n"
+    "Agent task: given a user's config-change request (e.g. 'set a dictionary item of some common "
+    "algo table to 0'), and taking the config at the given base_config_version as the sole "
+    "baseline, produce correct change artifacts (artifact: {all_change_summary, "
+    "changes:[{app, env, config_name, base_config_version, target_type, target_config, "
+    "summary}]}).\n"
+    "The directory layout mirrors relative paths under the business package "
+    "src/module_peizhiagent/; at eval time the whole tree is substituted back into the runtime "
+    "checkout.\n"
+    + _CONSTRAINTS
+)
 
-_ADCONFIG_WORKSPACE_DESCRIPTION = """\
-Workspace settings (context, identity, repo_registry, skill_sync, workspace).
-Runtime identity/session/workspace management; usually stable, tunable to fix
-identity/session/registry issues. Keep importable."""
+_AGENTS_FOLDER_DESCRIPTION = (
+    "Agent behavior code directory (only the 4 entries below are tunable; all sibling "
+    "directories are invisible/non-tunable)."
+)
+
+_STARTER_AGENT_DESCRIPTION = (
+    "Agent entry and behavior core: the main prompt (the body of behavior rules) + "
+    "ReActAgentBuilder assembly (tools/modules/MCP/knowledge bases/model), ending in "
+    "`agent = builder.build()`.\n"
+    "The main prompt is the primary optimization target: task understanding for config changes, "
+    "baseline-version discipline, tool-use strategy, and artifact-format requirements all live "
+    "here. The assembly section (imports/function definitions/builder wiring) may be tweaked "
+    "lightly, but wired tools/modules must not be removed and the entry variable name `agent` "
+    "must not change."
+)
+
+_TOOLS_FOLDER_DESCRIPTION = (
+    "Business toolset (@function_tool) — the agent's execution power. Includes: "
+    "adconfig_mcp/admedia MCP tools, config_text_edit (config text editing), config_mvp, "
+    "artifact (artifacts), ticket, evidence, slots, source_code, vfs_reader/vfs_artifact_store "
+    "(VFS), understand_anything, weather (example), ad_search_pos_skill, config_subject_skill, "
+    "constants, helpers, runtime_usage.\n"
+    "Tool docstrings are the agent's main basis for choosing/using tools — as important as the "
+    "main prompt. Implementations may change to fix bugs/improve performance, but any signature "
+    "change must update all call sites."
+)
+
+_SKILLS_FOLDER_DESCRIPTION = (
+    "Skill prompt directory (ad-search-pos: SKILL.md + references + scripts). On-demand "
+    "domain playbooks that shape the agent's process and quality on the corresponding tasks."
+)
+
+_KNOWLEDGE_FOLDER_DESCRIPTION = (
+    "Knowledge-base loader (LocalJsonlKnowledgeBase, jsonl.py): retrieves domain knowledge "
+    "(field semantics/rules/history changes) from knowledge_data/*.jsonl. Contains only "
+    "loading/retrieval code; the evolvable knowledge-data corpus lives in the artifact tree's "
+    "knowledge_data/ directory."
+)
+
+_KNOWLEDGE_DATA_FOLDER_DESCRIPTION = (
+    "The evolvable knowledge-data corpus (curation layer, per-file entries; only the 15 listed "
+    "files are visible/tunable).\n"
+    "This is the domain-knowledge source the agent draws on when answering config questions: "
+    "retrieval quality directly affects config-change correctness.\n"
+    "Evolution directions: supplement/correct field-semantic descriptions, distill new change "
+    "rules and troubleshooting experience, fix stale docs, add tool-usage recipes.\n"
+    "The sibling derived indexes (*_code.jsonl, understand-anything/, config_field_registry.jsonl) "
+    "are script-generated from source and are non-tunable."
+)
+
+_AD_CONFIG_RULES_DESCRIPTION = (
+    "[KB: ad_config_rules] Structured config rules (safety constraints, switch naming/placement "
+    "conventions, push rules, risk levels) — the decision basis before the agent generates a "
+    "config patch. " + _KB_JSONL_FORMAT
+)
+
+_AD_CONFIG_TOOL_RECIPES_DESCRIPTION = (
+    "[KB: ad_config_tool_recipes] adconfigcli and platform-operation recipes; affects whether "
+    "the agent picks the right commands for query/diff/parameter generation/ticket creation. "
+    + _KB_JSONL_FORMAT
+)
+
+_AD_CONFIG_DOCS_DESCRIPTION = (
+    "[KB: ad_config_docs] Config-platform manuals, SOPs, planning docs, AntConfig notes, DRM "
+    "debugging docs, etc., as markdown chunks. " + _KB_JSONL_FORMAT
+)
+
+_CONFIG_CHANGE_RECORDS_DESCRIPTION = (
+    "Historical config-change records/retrospectives (markdown). Can distill typical change "
+    "patterns and pitfalls; append by topic section, keep the markdown structure."
+)
+
+_ADRTBCORE_FIELD_SEMANTICS_JSONL_DESCRIPTION = (
+    "adrtbcore repo field semantics (largest, 3.9M; loaded by name by the adconfig_mcp tool and "
+    "consumed directly when searching fields). " + _FIELD_SEMANTICS_FORMAT
+)
+
+_ADRTBCORE_FIELD_SEMANTICS_MD_DESCRIPTION = (
+    "Human-readable version of adrtbcore field semantics; semantically consistent with the "
+    "same-named .jsonl."
+)
+
+_ADEXCHANGE_FIELD_SEMANTICS_JSONL_DESCRIPTION = (
+    "adexchange repo field semantics. " + _FIELD_SEMANTICS_FORMAT
+)
+
+_ADEXCHANGE_FIELD_SEMANTICS_MD_DESCRIPTION = (
+    "Human-readable version of adexchange field semantics; semantically consistent with the "
+    "same-named .jsonl."
+)
+
+_ADTASK_FIELD_SEMANTICS_JSONL_DESCRIPTION = (
+    "adtask repo field semantics. " + _FIELD_SEMANTICS_FORMAT
+)
+
+_ADTASK_FIELD_SEMANTICS_MD_DESCRIPTION = (
+    "Human-readable version of adtask field semantics; semantically consistent with the "
+    "same-named .jsonl."
+)
+
+_CONFIG_FIELD_SEMANTICS_JSONL_DESCRIPTION = (
+    "Cross-repo/common field semantics. " + _FIELD_SEMANTICS_FORMAT
+)
+
+_CONFIG_FIELD_SEMANTICS_MD_DESCRIPTION = (
+    "Human-readable version of common field semantics; semantically consistent with the "
+    "same-named .jsonl."
+)
+
+_MEDIA_SCENES_DESCRIPTION = (
+    "Media-scene id mapping table (the slots/config_mvp tool docstrings reference its id column)."
+)
+
+_CONFIG_SUBJECT_KEYS_DESCRIPTION = "Config-subject key documentation."
+
+_POSITION_TYPES_DESCRIPTION = "Ad-position type documentation."
 
 ADCONFIG_AGENT_TUNABLE_ARTIFACT_SCHEMA: TunableArtifactSchema = FolderSchema(
-    name="agents",
-    description=_ADCONFIG_AGENT_ARTIFACT_DESCRIPTION,
+    name="module_peizhiagent",
+    description=_PEIZHIAGENT_ARTIFACTS_DESCRIPTION,
     files=[
-        FileSchema(name="starter_agent.py", description=_ADCONFIG_STARTER_AGENT_DESCRIPTION),
-        FolderSchema(name="tools", description=_ADCONFIG_TOOLS_DESCRIPTION),
-        FolderSchema(name="modules", description=_ADCONFIG_MODULES_DESCRIPTION),
-        FolderSchema(name="knowledge", description=_ADCONFIG_KNOWLEDGE_DESCRIPTION),
-        FolderSchema(name="skills", description=_ADCONFIG_SKILLS_DESCRIPTION),
-        FolderSchema(name="utils", description=_ADCONFIG_UTILS_DESCRIPTION),
-        FolderSchema(name="workspace", description=_ADCONFIG_WORKSPACE_DESCRIPTION),
+        FolderSchema(
+            name="agents",
+            description=_AGENTS_FOLDER_DESCRIPTION,
+            files=[
+                FileSchema(
+                    name="starter_agent.py",
+                    description=_STARTER_AGENT_DESCRIPTION,
+                ),
+                FolderSchema(
+                    name="tools",
+                    description=_TOOLS_FOLDER_DESCRIPTION,
+                ),
+                FolderSchema(
+                    name="skills",
+                    description=_SKILLS_FOLDER_DESCRIPTION,
+                ),
+                FolderSchema(
+                    name="knowledge",
+                    description=_KNOWLEDGE_FOLDER_DESCRIPTION,
+                ),
+            ],
+        ),
+        FolderSchema(
+            name="knowledge_data",
+            description=_KNOWLEDGE_DATA_FOLDER_DESCRIPTION,
+            files=[
+                FileSchema(
+                    name="ad_config_rules.jsonl",
+                    description=_AD_CONFIG_RULES_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="ad_config_tool_recipes.jsonl",
+                    description=_AD_CONFIG_TOOL_RECIPES_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="ad_config_docs.jsonl",
+                    description=_AD_CONFIG_DOCS_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="config_change_records.md",
+                    description=_CONFIG_CHANGE_RECORDS_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="adrtbcore_field_semantics.jsonl",
+                    description=_ADRTBCORE_FIELD_SEMANTICS_JSONL_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="adrtbcore_field_semantics.md",
+                    description=_ADRTBCORE_FIELD_SEMANTICS_MD_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="adexchange_field_semantics.jsonl",
+                    description=_ADEXCHANGE_FIELD_SEMANTICS_JSONL_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="adexchange_field_semantics.md",
+                    description=_ADEXCHANGE_FIELD_SEMANTICS_MD_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="adtask_field_semantics.jsonl",
+                    description=_ADTASK_FIELD_SEMANTICS_JSONL_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="adtask_field_semantics.md",
+                    description=_ADTASK_FIELD_SEMANTICS_MD_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="config_field_semantics.jsonl",
+                    description=_CONFIG_FIELD_SEMANTICS_JSONL_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="config_field_semantics.md",
+                    description=_CONFIG_FIELD_SEMANTICS_MD_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="media_scenes.md",
+                    description=_MEDIA_SCENES_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="config_subject_keys.md",
+                    description=_CONFIG_SUBJECT_KEYS_DESCRIPTION,
+                ),
+                FileSchema(
+                    name="position_types.md",
+                    description=_POSITION_TYPES_DESCRIPTION,
+                ),
+            ],
+        ),
     ],
 )
