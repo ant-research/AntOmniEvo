@@ -13,6 +13,8 @@ import sys
 import time
 from pathlib import Path
 
+from antomnievo_visualizer.workspace_paths import resolve_workspace
+
 # Project root = visualizer/ (one level up from this package).
 PROJECT_ROOT = Path(__file__).parent.parent
 FRONTEND_DIR = PROJECT_ROOT
@@ -21,6 +23,16 @@ FRONTEND_DIR = PROJECT_ROOT
 API_PORT = 3001
 FRONTEND_PORT = 5173
 
+# Bind address for both services. Override via --host on the CLI.
+HOST = '127.0.0.1'
+
+# Extra frontend origins the API should accept, forwarded to server.py via
+# --cors-origin. Populated from the CLI (repeatable).
+CORS_ORIGINS: list[str] = []
+
+# Workspace the frontend opens on load. Set via --workspace on the CLI.
+WORKSPACE: str | None = None
+
 # Tracked subprocesses.
 processes = {}
 
@@ -28,9 +40,9 @@ processes = {}
 def kill_port(port: int):
     """Kill any process listening on the given port."""
     try:
-        # Use lsof to find the PID(s) bound to the port.
+        # Use lsof to find the PID(s) listening on the port (not clients connected to it).
         result = subprocess.run(
-            ['lsof', '-ti', f':{port}'],
+            ['lsof', '-ti', f'tcp:{port}', '-sTCP:LISTEN'],
             capture_output=True,
             text=True
         )
@@ -51,7 +63,7 @@ def kill_port(port: int):
 def assert_port_free(port: int, force: bool = False):
     """Ensure the port is free. With force=True, kill any occupier instead of raising."""
     result = subprocess.run(
-        ['lsof', '-ti', f':{port}'],
+        ['lsof', '-ti', f'tcp:{port}', '-sTCP:LISTEN'],
         capture_output=True,
         text=True
     )
@@ -79,14 +91,17 @@ def start_api(force: bool = False) -> subprocess.Popen:
     env = os.environ.copy()
     env['PYTHONUNBUFFERED'] = '1'
 
-    proc = subprocess.Popen(
-        [
-            sys.executable, '-m', 'antomnievo_visualizer.server',
-            '--api-port', str(API_PORT),
-            '--frontend-port', str(FRONTEND_PORT),
-        ],
-        env=env,
-    )
+    cmd = [
+        sys.executable, '-m', 'antomnievo_visualizer.server',
+        '--api-port', str(API_PORT),
+        '--frontend-port', str(FRONTEND_PORT),
+        '--host', HOST,
+    ]
+    for origin in CORS_ORIGINS:
+        cmd += ['--cors-origin', origin]
+    if WORKSPACE:
+        cmd += ['--workspace', WORKSPACE]
+    proc = subprocess.Popen(cmd, env=env)
     processes['api'] = proc
     print(f"✓ Backend API server started (PID: {proc.pid})")
     return proc
@@ -103,7 +118,7 @@ def start_frontend(force: bool = False) -> subprocess.Popen:
     env['PYTHONUNBUFFERED'] = '1'
 
     proc = subprocess.Popen(
-        ['npm', 'run', 'dev', '--', '--host', '0.0.0.0', '--port', str(FRONTEND_PORT)],
+        ['npm', 'run', 'dev', '--', '--host', HOST, '--port', str(FRONTEND_PORT)],
         env=env,
         cwd=str(FRONTEND_DIR),
     )
@@ -132,7 +147,7 @@ def status():
 
     for name, port in [('Backend ', API_PORT), ('Frontend', FRONTEND_PORT)]:
         result = subprocess.run(
-            ['lsof', '-ti', f':{port}'],
+            ['lsof', '-ti', f'tcp:{port}', '-sTCP:LISTEN'],
             capture_output=True,
             text=True
         )
@@ -143,7 +158,7 @@ def status():
 
 
 def main():
-    global API_PORT, FRONTEND_PORT
+    global API_PORT, FRONTEND_PORT, HOST, WORKSPACE
     parser = argparse.ArgumentParser(description='AntOmniEvo Visualizer Manager')
     parser.add_argument('action', choices=['start', 'stop', 'restart', 'status'],
                         help='Action to perform')
@@ -157,11 +172,30 @@ def main():
                         help=f'Frontend dev server port [default: {FRONTEND_PORT}]')
     parser.add_argument('--force', action='store_true',
                         help='If a target port is occupied, kill the occupier instead of failing')
+    parser.add_argument('--host', type=str, default=HOST,
+                        help=f'Bind address for both services [default: {HOST}]. Non-loopback '
+                             'hosts expose workspace files to the network.')
+    parser.add_argument('--cors-origin', action='append', default=[], dest='cors_origins',
+                        metavar='ORIGIN',
+                        help='Extra frontend origin the API should accept (repeatable), forwarded '
+                             'to the API server. Use when the UI is reached via a hostname/address '
+                             'other than --host, e.g. --cors-origin http://192.168.1.5:5173.')
+    parser.add_argument('--workspace', type=str, default=None,
+                        help='Optimization run directory to open on load; takes precedence over '
+                             'the ?workspace= URL parameter')
 
     args = parser.parse_args()
 
     API_PORT = args.api_port
     FRONTEND_PORT = args.frontend_port
+    HOST = args.host
+    CORS_ORIGINS[:] = args.cors_origins
+    WORKSPACE = None
+    if args.workspace:
+        try:
+            WORKSPACE = resolve_workspace(args.workspace)
+        except ValueError as e:
+            parser.error(f'--workspace {e}')
 
     if args.action == 'start':
         print("🚀 Starting AntOmniEvo Visualizer...")
