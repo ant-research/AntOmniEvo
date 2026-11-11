@@ -205,6 +205,14 @@ class CandidateMeta(BaseModel):
             "rooted at a normal child that failed to clear the batch improvement threshold."
         ),
     )
+    features: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Cached raw behavior-descriptor values used by quality-diversity evolution "
+            "algorithms (e.g. score, system.tokens, system.latency). Computed lazily by "
+            "the EvolutionAlgorithm; not inherited by children because their artifacts differ."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -307,6 +315,17 @@ class CandidateSummary(BaseModel):
     candidate_id: str = Field(description="Unique identifier")
     score_list: list[ScoreEntry] = Field(default_factory=list, description="Score per validation data instance")
     avg_score: float = Field(default=0.0, description="Average of score_list")
+    metrics: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Candidate-level aggregated metrics — a generic registry, independent of any "
+            "evolution algorithm. Keys follow '<source>.<name>', e.g. 'system.tokens', "
+            "'system.latency', 'eval.f1', 'artifact.lines'. Values are aggregated over the "
+            "candidate's runs by the configured policy (default: mean over val runs). "
+            "Producers: System / Evaluator / task code; consumers: EvolutionAlgorithm, "
+            "visualizer, analysis, custom tooling."
+        ),
+    )
     last_evaluated_at: datetime | None = Field(default=None, description="Last evaluation timestamp")
 
     @staticmethod

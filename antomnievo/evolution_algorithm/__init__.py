@@ -1,3 +1,4 @@
+from antomnievo.evolution_algorithm.map_elites import MapElitesEvolutionAlgorithm
 from antomnievo.evolution_algorithm.pareto_frontier import ParetoFrontierEvolutionAlgorithm
 
-__all__ = ["ParetoFrontierEvolutionAlgorithm"]
+__all__ = ["MapElitesEvolutionAlgorithm", "ParetoFrontierEvolutionAlgorithm"]
