@@ -23,6 +23,13 @@ logger = logging.getLogger(__name__)
 _DEFAULT_CONFIG_DIR = str(Path(__file__).resolve().parent.parent / "config" / "pi")
 _DEFAULT_EXTENSION_DIR = str(Path(__file__).resolve().parent.parent / "config" / "pi" / "extensions")
 
+# Prompts larger than this are passed to the Pi CLI via a temp file (@file)
+# instead of a command-line argument: Linux caps a single argv entry at
+# MAX_ARG_STRLEN (~128KB), and mutation prompts embedding dozens of analyses
+# can exceed it, making subprocess raise "OSError: [Errno 7] Argument list too
+# long". 100_000 leaves a safety margin below the kernel limit.
+_MAX_PROMPT_ARG_BYTES = 100_000
+
 # Allowed values for the Pi CLI --thinking flag. None means "do not pass --thinking"
 # (the model uses its provider/CLI default).
 PiThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "xhigh"]
@@ -98,8 +105,20 @@ async def invoke_pi_coding_agent(
         "-e", str(Path(_DEFAULT_EXTENSION_DIR) / "block-val-system-run.ts"),
         # - Enforce using append-changelog CLI instead of direct writes to changelog.jsonl
         "-e", str(Path(_DEFAULT_EXTENSION_DIR) / "enforce-changelog-cli.ts"),
-        "-p", prompt,
     ]
+    prompt_file: Path | None = None
+    if len(prompt.encode("utf-8", errors="replace")) > _MAX_PROMPT_ARG_BYTES:
+        prompt_file = Path(cwd) / f".pi_prompt_{os.getpid()}_{int(time.time())}.md"
+        prompt_file.write_text(prompt, encoding="utf-8")
+        logger.warning(
+            "pi prompt too long for argv (%d bytes) -> passing via @file %s",
+            len(prompt), prompt_file.name,
+        )
+        # @file is Pi CLI syntax: the file's contents are injected as the
+        # initial message (--print is already part of cmd above).
+        cmd += ["-p", f"@{prompt_file}"]
+    else:
+        cmd += ["-p", prompt]
     if config.thinking:
         cmd.extend(["--thinking", config.thinking])
 
@@ -130,5 +149,11 @@ async def invoke_pi_coding_agent(
             f"Pi Coding Agent exited with code {process.returncode}: "
             f"stderr={stderr_msg}, stdout={stdout_msg}"
         )
+
+    if prompt_file is not None:
+        try:
+            prompt_file.unlink()
+        except OSError:
+            logger.warning("failed to clean up pi prompt file: %s", prompt_file)
 
     return stdout.decode()

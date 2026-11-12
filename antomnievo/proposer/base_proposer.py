@@ -58,6 +58,8 @@ class BaseProposer(Proposer):
         concurrency: int = 2,
         skip_perfect_score_runs: bool = False,
         last_n_analysis: int | None = None,
+        perfect_score_threshold: float = _PERFECT_SCORE,
+        max_analyses_per_cycle: int | None = None,
     ):
         """Initialize the proposer.
 
@@ -80,6 +82,22 @@ class BaseProposer(Proposer):
                 candidate in a cycle where it never improves.
                 Should be >= batch_size so that the mutator always sees at least
                 one full batch of fresh analyses from the latest evaluation round.
+            perfect_score_threshold: Score at or above which a run is considered
+                "perfect" for filtering purposes. 1.0 (default) keeps the legacy
+                exact-perfect behavior; on continuous score scales (e.g. e2e),
+                cases almost never reach exact 1.0, so perfect-score filtering
+                becomes dead code — lower this (e.g. 0.9) to make it live.
+            max_analyses_per_cycle: Cap on how many runs are analyzed per propose
+                cycle. The below-threshold run pool grows without bound across
+                iterations, and Phase 1 merges every analysis result into the
+                analysis trajectory, which is then injected into the mutation
+                prompt — without a cap the prompt grows without bound.
+                ``None`` (default) = use ``self.concurrency``; ``0`` = disabled
+                (analyze everything); a positive int = analyze at most this many
+                runs per cycle. Run groups whose per-group minimum score is lowest
+                are analyzed first (groups with no score count as worst, since
+                unscored runs may still contain issues); the rest are deferred to
+                later cycles.
         """
         self.concurrency = concurrency
         self._sem = asyncio.Semaphore(concurrency)
@@ -90,6 +108,8 @@ class BaseProposer(Proposer):
         self.data_schema = data_schema
         self.skip_perfect_score_runs = skip_perfect_score_runs
         self.last_n_analysis = last_n_analysis
+        self.perfect_score_threshold = float(perfect_score_threshold)
+        self.max_analyses_per_cycle = max_analyses_per_cycle
 
     @abstractmethod
     async def invoke_agent(self, prompt: str, cwd: str) -> tuple[Trajectory, UsageStats]:
@@ -324,8 +344,8 @@ class BaseProposer(Proposer):
                 if total - len(to_remove) <= max_runs:
                     break
                 score = self.candidate_store.get_run_score(candidate_id, data_id, run_name)
-                # missing score or perfect score counts as 1.0 for removal purposes, since we want to prioritize analyzing any runs that have a chance of containing issues
-                if score is None or score >= _PERFECT_SCORE - _MTIME_EPS:
+                # missing score or perfect score counts as perfect for removal purposes, since we want to prioritize analyzing any runs that have a chance of containing issues
+                if score is None or score >= self.perfect_score_threshold - _MTIME_EPS:
                     to_remove.add(_key(data_id, run_name))
 
         if not to_remove:
@@ -371,7 +391,63 @@ class BaseProposer(Proposer):
                 f"filtered out perfect-score runs: {total_runs} -> {filtered_total}"
             )
 
-        return run_groups
+        return self._limit_analyses_by_score(candidate_id, run_groups, phase_label)
+
+    def _limit_analyses_by_score(
+        self,
+        candidate_id: str,
+        run_groups: dict[str, list[str]],
+        phase_label: str,
+    ) -> dict[str, list[str]]:
+        """Cap the number of runs analyzed this cycle, deferring the rest.
+
+        The below-threshold run pool grows unboundedly across iterations; without
+        a cap every Phase 1 result merges into the analysis trajectory and is
+        injected into the mutation prompt, which bloats it without bound.
+        Groups are ranked by their minimum run score (missing scores count as
+        worst at -1.0 — unscored runs may still contain issues, so they are
+        analyzed first) and the ``cap`` lowest-scoring groups are kept; the rest
+        stay unanalyzed and are picked up by a later cycle. Truncation is
+        per-group, so the number of kept runs may slightly exceed ``cap``.
+
+        Cap semantics (``self.max_analyses_per_cycle``): ``None`` = use
+        ``self.concurrency``; ``0`` = disabled (keep everything); positive int =
+        the cap.
+        """
+        cap = self.max_analyses_per_cycle
+        if cap is None:
+            cap = self.concurrency
+        if cap <= 0:
+            return run_groups
+
+        total_runs = sum(len(v) for v in run_groups.values())
+        if total_runs <= cap:
+            return run_groups
+
+        def _group_min_score(data_id: str, run_names: list[str]) -> float:
+            scores = [
+                self.candidate_store.get_run_score(candidate_id, data_id, name)
+                for name in run_names
+            ]
+            present = [s for s in scores if s is not None]
+            return min(present) if present else -1.0
+
+        # Ascending by group min score (worst first), data_id as the stable
+        # tiebreaker so the selection is deterministic across cycles.
+        ordered = sorted(
+            run_groups.items(),
+            key=lambda item: (_group_min_score(item[0], item[1]), item[0]),
+        )
+        kept = dict(ordered[:cap])
+        kept_runs = sum(len(v) for v in kept.values())
+        deferred_runs = total_runs - kept_runs
+        logger.info(
+            f"Phase 1 ({phase_label}): {total_runs} unanalyzed runs exceeds "
+            f"max_analyses_per_cycle={cap}, keeping {kept_runs} run(s) in "
+            f"{len(kept)} group(s), deferring {deferred_runs} run(s) in "
+            f"{len(run_groups) - len(kept)} group(s) to later cycles"
+        )
+        return kept
 
     # ── Phase 2: Mutation ────────────────────────────────────────────
 
