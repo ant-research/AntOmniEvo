@@ -263,6 +263,7 @@ class ChangeLogEntry(BaseModel):
             "(1) What failure pattern or opportunity was observed, citing specific data_ids and scores from analysis; "
             "(2) What tunable-artifact change was made and why this change addresses the observed pattern; "
             "(3) Expected impact or hypothesis. "
+            "Write the body in Chinese (中文) — it is surfaced to reviewers as the modification reason. "
         ),
     )
     diff: str = Field(default="", description="Unified diff of the actual changes, in git diff format")
