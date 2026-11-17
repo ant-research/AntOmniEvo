@@ -1,0 +1,71 @@
+antomnievo/evaluator/rag_pipeline/rag_pipeline_evaluator.py
+  s_705b5e0f0c911f::t_bb31a869b0bd7d 98,102
+tests/test_proposer.py
+  s_705b5e0f0c911f::t_832361defed194 601-602,637-638
+antomnievo/example/appworld/appworld.py
+  s_705b5e0f0c911f::t_80786b94a4676f 30,32
+antomnievo/proposer/base_proposer.py
+  s_705b5e0f0c911f::t_0c6263a2839615 288-289
+  s_705b5e0f0c911f::t_25af7c893bfad1 278-280,282-287,290,292-293,299-304,306-314
+antomnievo/example/text2sql/spider2snow_text2sql.py
+  s_705b5e0f0c911f::t_80786b94a4676f 28,30
+tests/test_optimizer_token_budget.py
+  s_705b5e0f0c911f::t_9656ce9d7539fc 96-97,113
+antomnievo/example/text2sql/dp_text2sql.py
+  s_705b5e0f0c911f::t_80786b94a4676f 28,30
+antomnievo/optimizer/optimizer.py
+  s_705b5e0f0c911f::t_9a618b1a0e23e0 522,529
+  s_705b5e0f0c911f::t_d9df70fece09d9 518-520
+antomnievo/example/terminalbench/terminalbench.py
+  s_705b5e0f0c911f::t_80786b94a4676f 35,37
+antomnievo/system/rag_pipeline/rag_pipeline_system.py
+  s_705b5e0f0c911f::t_b786a911769e3d 167
+antomnievo/example/text2sql/birdtest_text2sql.py
+  s_705b5e0f0c911f::t_80786b94a4676f 26,28
+antomnievo/example/rag/rag_pipeline.py
+  s_705b5e0f0c911f::t_80786b94a4676f 53
+  s_705b5e0f0c911f::t_00ee7820948902 47
+  s_2a494a99924b46::t_b0e9241828933d 56,67-68,79,108,127
+antomnievo/system/langgraph/react_agent_system.py
+  s_705b5e0f0c911f::t_80786b94a4676f 131,133
+antomnievo/example/rag/agentic_rag_internal.py
+  s_705b5e0f0c911f::t_80786b94a4676f 29,31
+antomnievo/common/config/config.py
+  s_705b5e0f0c911f::t_30e4ccd350ca86 1-35
+antomnievo/proposer/config/pi/README.md
+  s_705b5e0f0c911f::t_f27c354a3559f9 1-10
+antomnievo/proposer/config/pi/auth.json
+  s_705b5e0f0c911f::t_039a9d91ce9ccc 1
+antomnievo/proposer/config/pi/extensions/block-val-system-run.ts
+  s_705b5e0f0c911f::t_35431dc3cd64b0 1-51
+antomnievo/proposer/config/pi/extensions/enforce-changelog-cli.ts
+  s_705b5e0f0c911f::t_043810e5f2498d 1-72
+antomnievo/proposer/config/pi/models.example.json
+  s_705b5e0f0c911f::t_a0da0864919958 1-30
+antomnievo/proposer/config/pi/settings.json
+  s_705b5e0f0c911f::t_f5cdb78dbe53dc 1-7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "5170abdeeac8122d7dfd49de0a507694a4b60ea4",
+  "prompts": {},
+  "sessions": {
+    "s_2a494a99924b46": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "4e487421-46f8-46f1-bb47-cf1d57b60317",
+        "model": "glink/Kimi-K3:glink_domestic"
+      },
+      "human_author": "断岳 <lv523954325@163.com>"
+    },
+    "s_705b5e0f0c911f": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "398f6ad9-63fd-4a26-97af-f30de3145315",
+        "model": "glink/Kimi-K3:glink_domestic"
+      },
+      "human_author": "断岳 <lv523954325@163.com>"
+    }
+  }
+}
