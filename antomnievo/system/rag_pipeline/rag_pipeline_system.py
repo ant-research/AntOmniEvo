@@ -164,7 +164,7 @@ class RagPipelineSystem(System):
     ) -> list[str]:
         cmd = [
             self.retrieval_test_python, self._generate_script,
-            "--artifact-dir", artifact_dir,
+            "--spec-dir", artifact_dir,
             "--queries", queries_path,
             "--output-dir", output_dir,
         ]

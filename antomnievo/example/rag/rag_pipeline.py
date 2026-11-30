@@ -44,16 +44,16 @@ logger = logging.getLogger(__name__)
 # retrieval_test + rank_bm25 + numpy + the API clients) runs the subprocesses.
 RETRIEVAL_TEST_DIR = os.path.expanduser("~/work/retrieval-test")
 RETRIEVAL_TEST_PYTHON = os.path.join(RETRIEVAL_TEST_DIR, ".venv", "bin", "python")
-INITIAL_ARTIFACTS_DIR = os.path.join(RETRIEVAL_TEST_DIR, "specs", "default")
+INITIAL_ARTIFACTS_DIR = os.path.join(RETRIEVAL_TEST_DIR, "pipeline_specs", "default")
 MUSIQUE_DATASET_DIR = os.path.join(RETRIEVAL_TEST_DIR, "datasets", "musique")
 TRAIN_SPLIT_DIR = os.path.join(MUSIQUE_DATASET_DIR, "train")
 VAL_SPLIT_DIR = os.path.join(MUSIQUE_DATASET_DIR, "val")
 
 _API_KEYS_FILE = os.path.normpath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config-local", "config.yaml")
 )
 with open(_API_KEYS_FILE, encoding="utf-8") as _f:
-    ANTCHAT_API_KEY = yaml.safe_load(_f)["api_keys"][0]
+    ANTCHAT_API_KEY = yaml.safe_load(_f)["api_keys"][1]
 
 
 async def main():
@@ -64,7 +64,7 @@ async def main():
     # ── Dataset (pre-built MuSiQue, loaded per split — train and val separate) ─
     # Each instance carries its split's corpus_path; the system/evaluator read
     # it per batch (train queries -> train corpus, val -> val corpus).
-    train_dataset = await load_dataset(TRAIN_SPLIT_DIR, max_samples=102)
+    train_dataset = await load_dataset(TRAIN_SPLIT_DIR, max_samples=300)
     val_dataset = await load_dataset(VAL_SPLIT_DIR, max_samples=100)
     logger.info(
         "Dataset: train=%d (corpus=%s), val=%d (corpus=%s)",
@@ -76,7 +76,7 @@ async def main():
     #from datetime import datetime
     #workspace_dir = os.path.join(os.path.dirname(__file__), "workspace", "rag_pipeline_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
     #os.makedirs(workspace_dir, exist_ok=True)
-    workspace_dir = '/Users/jacklv/work/antomnievo/antomnievo/example/rag/workspace/rag_pipeline_20260729_210306'
+    workspace_dir = '/Users/jacklv/work/antomnievo/antomnievo/example/rag/workspace/rag_pipeline_20261129_210306'
     logger.info("Workspace: %s", workspace_dir)
 
     # ── Components ───────────────────────────────────────────────────────────
@@ -105,7 +105,7 @@ async def main():
         candidate_store=candidate_store,
         evaluator=evaluator,
         data_schema=CANDIDATE_DATA_SCHEMA,
-        model="glm-5.1",
+        model="glm-5.2",
         max_turns=200,
         timeout=3600,
         concurrency=10,
@@ -124,7 +124,7 @@ async def main():
         train_dataset=train_dataset,
         val_dataset=val_dataset,
         batch_size=6,
-        budget=Budget(max_iterations=1000),
+        budget=Budget(max_iterations=1000, max_elapsed_seconds=30 * 60 * 60),
         num_proposals=2,
         initial_artifacts_dir=INITIAL_ARTIFACTS_DIR,
         max_reflection_iterations=3,
