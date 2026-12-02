@@ -1,0 +1,15 @@
+# Repo-local credentials (gitignored via /config/). Used by:
+#   api_keys / base_url -> PiCodingAgentProposer (proposer LLM)
+api_keys:
+  - qiMqCkGBHMrlb1j3JHZORIyclY14smOI
+  - qiMqCkGBHMrlb1j3JHZORIyclY14smOI
+base_url: "https://antchat.alipay.com/api/anthropic/v1/messages"
+
+ctxopt:
+  generate_concurrency: 1
+  eval_workers: 4
+  train_limit: 1
+  val_limit: 1
+  batch_size: 1
+  max_iterations: 1
+  max_elapsed_seconds: 1800
