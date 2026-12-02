@@ -20,7 +20,6 @@ import os
 import yaml
 
 from antomnievo.common.config.config import setup_logging
-from antomnievo.common.config.ctxopt_overrides import apply_ctxopt_env_overrides
 from antomnievo.dataset.ctxopt.ctxopt_dataset_loader import load_ctxopt_split
 from antomnievo.evaluator.ctxopt.ctxopt_evaluator import ContextOptEvaluator
 from antomnievo.evolution_algorithm.pareto_frontier import ParetoFrontierEvolutionAlgorithm
@@ -40,7 +39,7 @@ _CONFIG_FILE = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
 )
 with open(_CONFIG_FILE, encoding="utf-8") as _f:
-    _cfg = apply_ctxopt_env_overrides(yaml.safe_load(_f))
+    _cfg = yaml.safe_load(_f)
 ANTCHAT_API_KEYS = _cfg["api_keys"]
 ANTCHAT_BASE_URL = _cfg["base_url"]
 CTXOPT_CFG = _cfg.get("ctxopt") or {}
@@ -59,9 +58,7 @@ async def main():
     logger.info("Starting Context-Strategy Auto-Optimizer")
 
     # ── Dataset ──────────────────────────────────────────────────────────
-    train_dataset, val_dataset = load_ctxopt_split(
-        compact_smoke=bool(CTXOPT_CFG.get("compact_smoke", False)),
-    )
+    train_dataset, val_dataset = load_ctxopt_split()
     logger.info(f"Dataset: train={len(train_dataset)}, val={len(val_dataset)}")
     train_limit = int(CTXOPT_CFG.get("train_limit", 8))
     val_limit = int(CTXOPT_CFG.get("val_limit", 4))
@@ -84,25 +81,12 @@ async def main():
         max_candidate_num=3,
     )
 
-    # Single source for the time guard (see ctxopt_map_elites.py): config
-    # feeds BOTH the scorer's penalty line and the runtime watchdog.
-    time_start = float(CTXOPT_CFG.get("time_start_seconds", 900))
-    time_zero = float(CTXOPT_CFG.get("time_zero_seconds", 1800))
-
     system = ContextOptSystem(
         concurrency=int(CTXOPT_CFG.get("generate_concurrency", 10)),
-        case_hard_timeout=int(time_zero),
     )
 
     evaluator = ContextOptEvaluator(
         workers=int(CTXOPT_CFG.get("eval_workers", 10)),
-        time_start_seconds=time_start,
-        time_zero_seconds=time_zero,
-        # "absolute": one uniform yuan line for every case; the line itself
-        #             is ctxopt.cost_over_line_yuan (default ¥30).
-        # "relative": per-case over-line vs that case's official baseline.
-        cost_baseline_mode=str(CTXOPT_CFG.get("cost_baseline_mode", "absolute")),
-        absolute_over_line_yuan=float(CTXOPT_CFG.get("cost_over_line_yuan", 30.0)),
     )
 
     proposer = PiCodingAgentProposer(
