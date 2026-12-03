@@ -140,9 +140,13 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
         """
         super().__init__(candidate_store)
         self._feature_specs = list(features) if features else default_feature_specs()
-        # Public, JSON-serializable mirrors for parameters.jsonl.
-        self.feature_dimensions = [spec.name for spec in self._feature_specs]
-        self.feature_bins = [spec.bins for spec in self._feature_specs]
+        # Every spec joins the Pareto comparison vector; only grid=True
+        # specs also bin the archive cell coordinates.
+        self._grid_specs = [s for s in self._feature_specs if s.grid]
+        # Public, JSON-serializable mirrors for parameters.jsonl (binned
+        # dimensions only — grid=False specs are not cell axes).
+        self.feature_dimensions = [spec.name for spec in self._grid_specs]
+        self.feature_bins = [spec.bins for spec in self._grid_specs]
 
         self.max_candidate_num = max_candidate_num
         self.elite_per_cell = max(1, elite_per_cell)
@@ -460,7 +464,7 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
         the population as it evolves instead of fossilizing early outliers.
         """
         ranges: dict[str, tuple[float, float]] = {}
-        for spec in self._feature_specs:
+        for spec in self._grid_specs:
             observed = [row[spec.name] for row in values.values() if spec.name in row]
             # Expand first (resolve_range is expand-only), then converge the
             # cache toward the observed population so dead outliers stop
@@ -482,11 +486,11 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
         """
         cells: dict[str, str] = {}
         for cid, row in values.items():
-            if len(row) < len(self._feature_specs):
+            if any(spec.name not in row for spec in self._grid_specs):
                 continue
             coords = [
                 compute_bin(spec, row[spec.name], *ranges[spec.name])
-                for spec in self._feature_specs
+                for spec in self._grid_specs
             ]
             cells[cid] = "-".join(str(coord) for coord in coords)
         return cells
@@ -527,7 +531,7 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
 
     @staticmethod
     def _is_maximize_metric(name: str) -> bool:
-        """True when higher is better; False for cost-like descriptors."""
+        """Fallback direction heuristic; FeatureSpec.higher_is_better overrides it."""
         if name in ("system.tokens", "system.total_tokens", "system.latency", "complexity"):
             return False
         return not name.startswith("artifact.")
@@ -553,7 +557,12 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
                 continue
             if spec.name not in row:
                 return None
-            vector.append((float(row[spec.name]), self._is_maximize_metric(spec.name)))
+            maximize = (
+                spec.higher_is_better
+                if spec.higher_is_better is not None
+                else self._is_maximize_metric(spec.name)
+            )
+            vector.append((float(row[spec.name]), maximize))
         return vector
 
     @staticmethod

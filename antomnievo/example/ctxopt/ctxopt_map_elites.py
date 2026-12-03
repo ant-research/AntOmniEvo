@@ -8,9 +8,11 @@ the descriptor and the fitness share the same absolute cost scale:
     behavior descriptor (grid):
       eval.cost_yuan <- the PRICE formula's output — the real monetary cost
                         of the rollout: (input x 10 + cache_hit x 1 +
-                        output x 50) / 1M yuan. Bins are log-scaled spend
-                        bands in yuan, directly readable as "what this
-                        rollout costs".
+                        output x 50) / 1M yuan. Bins are spend bands in
+                        yuan, directly readable as "what this rollout
+                        costs". scale="log" applies log1p, but over the
+                        typical O(1-3) yuan range log1p is near-linear —
+                        read the 3 bins as roughly equal-width price bands.
     fitness (within-cell ranking):
       avg_score = weighted_score = accuracy x (1 - cost_penalty(cost_yuan))
 
@@ -69,7 +71,9 @@ async def main():
     logger.info("Starting Context-Strategy Auto-Optimizer (MAP-Elites)")
 
     # ── Dataset ──────────────────────────────────────────────────────────
-    train_dataset, val_dataset = load_ctxopt_split()
+    train_dataset, val_dataset = load_ctxopt_split(
+        compact_smoke=bool(CTXOPT_CFG.get("compact_smoke", False)),
+    )
     logger.info(f"Dataset: train={len(train_dataset)}, val={len(val_dataset)}")
     train_dataset = train_dataset[: int(CTXOPT_CFG.get("train_limit", 8))]
     val_dataset = val_dataset[: int(CTXOPT_CFG.get("val_limit", 4))]
@@ -86,17 +90,18 @@ async def main():
     # ── Components ───────────────────────────────────────────────────────
     candidate_store = LocalCandidateStore(workspace_dir, cleanup_unavailable=False)
 
-    # Grid: the price formula's output — real yuan cost per rollout,
-    # 3 log bins (cheap / mid / expensive band). Raw prices, no curve:
-    # the piecewise penalty stays on the fitness side only.
-    # - elite_per_cell=2 keeps each niche's top-2 for mutation diversity.
-    # - pareto_filter_elites=True drops cell elites dominated on
-    #   (avg_score, cost).
+    # cost_yuan bins the grid; higher_is_better is declared rather than
+    # inferred (the name heuristic only knows build-in cost metrics — a
+    # wrong direction would make the Pareto filter prefer EXPENSIVE
+    # elites). accuracy is grid=False: it joins the PARETO comparison
+    # only, higher-is-better — same spend, more accurate => dominates.
+    features = [
+        FeatureSpec(name="eval.cost_yuan", bins=3, scale="log", higher_is_better=False),
+        FeatureSpec(name="eval.accuracy", higher_is_better=True, grid=False),
+    ]
     evolution_algorithm = MapElitesEvolutionAlgorithm(
         candidate_store=candidate_store,
-        features=[
-            FeatureSpec(name="eval.cost_yuan", bins=3, scale="log"),
-        ],
+        features=features,
         max_candidate_num=6,
         elite_per_cell=2,
         pareto_filter_elites=True,

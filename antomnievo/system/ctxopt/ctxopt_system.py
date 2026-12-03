@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import glob
-import re
 import json
 import logging
 import os
+import re
 import time
+from datetime import datetime, timezone
 
 from antomnievo.interface.data_inst import DataInst
 from antomnievo.interface.system import System
@@ -15,7 +17,6 @@ from antomnievo.model.rollout_result import RolloutResult
 from antomnievo.model.system_result import SystemResult
 from antomnievo.model.trajectory import Span, Trajectory
 from antomnievo.model.usage_stats import UsageStats
-import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,37 @@ _COMPACT_RESULT_EVENTS = {
 _DEFAULT_DECISION_LOG = os.path.join(
     _DEFAULT_AGENTBASE_ROOT, "logs", "agentbase", "agentbase-diagnostic.log"
 )
+# Local-metadata-injection chain: the config snapshot captured once from the
+# platform, served per-candidate by metadata_stub.py (patches the candidate's
+# six tunable keys into the snapshot in memory). This replaces the old
+# sync-to-platform drafts: no lx, no cloud drafts, and keep_max_turn — which
+# has no writable DSL field — becomes a real tunable because the patch goes
+# through the runtime-metadata extInfo layer the server actually reads.
+_DEFAULT_SNAPSHOT = os.path.join(
+    _DEFAULT_AGENTBASE_ROOT, "local", "config-snapshots", "snap-glm51-0.4.json"
+)
+_DEFAULT_METADATA_STUB_PORT = 18958
+
+
+def _norm_ts(value):
+    """Normalize a timestamp string to an aware UTC ISO string.
+
+    Sources mix conventions: server event rows use ISO+Z (UTC), logfmt line
+    prefixes use naive local time. Naive values are interpreted in this
+    machine's timezone (the server logs on the same host) and converted, so
+    every span in the assembled record sorts on ONE axis. None stays None
+    so callers can fall back to real timestamps only.
+    """
+    if not value:
+        return None
+    text = str(value).strip().replace(",", ".")
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()  # interpret as this host's local time
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def rollout_workspace(tmp_dir: str) -> str:
@@ -50,14 +82,16 @@ class ContextOptSystem(System):
     """System that rolls out the candidate policy against LongBench cases.
 
     Uses the agentbase venv Python to run the external ``generate.py`` as a
-    subprocess. Before the first rollout of a candidate it also runs
-    ``sync_compress_config.py`` to materialize the candidate's policy.json
-    into a fresh platform draft, and caches the resulting ``ws_draft_<id>``
-    per candidate id for reuse across batches.
+    subprocess. Candidate policies never touch the platform: a local
+    ``metadata_stub.py`` serves the frozen config snapshot with the
+    candidate's six tunable keys patched in, and both the local AgentBase
+    server (its ``platform.metadata_api.endpoint``) and generate.py's
+    read-back verification consume that stub — same contract as the real
+    platform, zero cloud drafts.
 
-    All subprocess I/O (sync workspaces, rollout workspaces) happens inside
-    the ``tmp_dir`` threaded in by the optimizer, so intermediate artifacts
-    are cleaned up automatically once results have been read back.
+    Rollout workspaces happen inside the ``tmp_dir`` threaded in by the
+    optimizer, so intermediate artifacts are cleaned up automatically once
+    results have been read back.
     """
 
     def __init__(
@@ -69,6 +103,8 @@ class ContextOptSystem(System):
         request_timeout: int = 600,
         event_log: str = _DEFAULT_EVENT_LOG,
         decision_log: str = _DEFAULT_DECISION_LOG,
+        snapshot: str = _DEFAULT_SNAPSHOT,
+        metadata_stub_port: int = _DEFAULT_METADATA_STUB_PORT,
     ):
         """Platform identity (api key file, agent code, SSE user, event log,
         cases dataset) is NOT parameterized here — generate.py and
@@ -89,8 +125,18 @@ class ContextOptSystem(System):
         # in the event digest).
         self.event_log = event_log
         self.decision_log = decision_log
-        # candidate_id -> synced draft version ("ws_draft_<id>")
-        self._draft_versions: dict[str, str] = {}
+        # Snapshot's frozen draft identity — the one version every rollout
+        # "runs as". Read once; the stub ignores version gating.
+        self.snapshot = snapshot
+        with open(snapshot, encoding="utf-8") as f:
+            snap = json.load(f)
+        self.metadata_version = snap.get("agent_version") or ""
+        if not re.fullmatch(r"ws_draft_[1-9][0-9]*", self.metadata_version):
+            raise ValueError(
+                f"config snapshot {snapshot} lacks a valid agent_version "
+                f"(got {self.metadata_version!r})"
+            )
+        self.metadata_stub_port = metadata_stub_port
 
     def system_description(self) -> str:
         return _CTXOPT_SYSTEM_DESCRIPTION
@@ -114,57 +160,72 @@ class ContextOptSystem(System):
         stdout, stderr = await process.communicate()
         return process.returncode, stdout, stderr, time.monotonic() - t0
 
-    async def _ensure_draft_version(
+    async def _start_metadata_stub(
         self, candidate_id: str, artifact_dir: str, tmp_dir: str,
-    ) -> str:
-        """Materialize the candidate policy into a fresh draft (cached).
+    ) -> None:
+        """Serve the candidate's patched config snapshot for this batch.
 
-        Runs sync_compress_config.py (pull source DSL -> write instruction +
-        threshold -> dry-run -> save-draft -> read-back verify) and returns the
-        verified ``ws_draft_<id>``. Raises if the read-back verification fails
-        (exit code 2) — a mismatched draft must not consume rollout budget.
+        One metadata_stub.py subprocess per candidate batch, on the port the
+        local AgentBase server is configured to read (its
+        ``platform.metadata_api.endpoint``). No lx, no platform drafts: the
+        stub patches all six tunable keys into the frozen snapshot in memory
+        and serves the ant_get_meta contract — including keep_max_turn, which
+        has no writable DSL field and is only tunable through this injection
+        path (the server's compaction runtime reads it from the
+        extInfo/contextStrategy layer the stub patches).
         """
-        cached = self._draft_versions.get(candidate_id)
-        if cached:
-            return cached
-
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        sync_workspace = os.path.join(tmp_dir, "sync", f"{candidate_id[:8]}_{ts}")
-        os.makedirs(os.path.dirname(sync_workspace), exist_ok=True)
-
         cmd = [
             self.agentbase_python,
-            os.path.join(self.scripts_dir, "sync_compress_config.py"),
+            os.path.join(self.scripts_dir, "metadata_stub.py"),
+            "--snapshot", self.snapshot,
             "--artifact-dir", artifact_dir,
-            "--name", f"antomnievo-ctxopt-{candidate_id[:8]}-{ts}",
-            "--workspace", sync_workspace,
+            "--port", str(self.metadata_stub_port),
         ]
-
-        logger.info("Syncing candidate %s policy to a new draft...", candidate_id)
-        returncode, stdout, stderr, elapsed = await self._run_subprocess(cmd)
-
-        result = {}
-        try:  # noqa: SIM105
-            # The script prints its sync.json payload as the last JSON object.
-            result = json.loads(stdout.decode("utf-8", errors="replace").strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            pass
-        version = result.get("version")
-        verified = bool(result.get("verified"))
-
-        if returncode != 0 or not version or not verified:
-            raise RuntimeError(
-                f"sync_compress_config.py failed for candidate {candidate_id} "
-                f"(exit={returncode}, verified={result.get('verified')}, "
-                f"mismatches={result.get('mismatches')}):\n"
-                f"stdout: {stdout.decode('utf-8', errors='replace')[:2000]}\n"
-                f"stderr: {stderr.decode('utf-8', errors='replace')[:2000]}"
-            )
         logger.info(
-            "Candidate %s synced to %s in %.1fs", candidate_id, version, elapsed,
+            "Serving candidate %s via local metadata stub :%d (snapshot=%s, version=%s)",
+            candidate_id, self.metadata_stub_port, os.path.basename(self.snapshot), self.metadata_version,
         )
-        self._draft_versions[candidate_id] = version
-        return version
+        t0 = time.monotonic()
+        self._stub_process = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=self.agentbase_root,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        # Wait for the HTTP server to accept connections before rollouts fire.
+        import urllib.request
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if self._stub_process.returncode is not None:
+                _, stderr = await self._stub_process.communicate()
+                raise RuntimeError(
+                    f"metadata_stub.py exited early (rc={self._stub_process.returncode}): "
+                    f"{stderr.decode('utf-8', errors='replace')[:2000]}"
+                )
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.metadata_stub_port}/", timeout=1,
+                ) as resp:
+                    resp.read(1)
+                break
+            except urllib.error.HTTPError:
+                break  # any HTTP answer (even 404) proves the stub is up
+            except Exception:
+                await asyncio.sleep(0.2)
+        logger.info("Metadata stub ready in %.1fs", time.monotonic() - t0)
+
+    async def _stop_metadata_stub(self) -> None:
+        proc = getattr(self, "_stub_process", None)
+        if proc is None or proc.returncode is not None:
+            self._stub_process = None
+            return
+        proc.terminate()
+        with contextlib.suppress(asyncio.TimeoutError, RuntimeError):
+            # communicate() drains the pipes so the transport closes cleanly
+            # (proc.wait() alone leaves them to the GC and logs
+            # "Event loop is closed" noise at interpreter shutdown).
+            await asyncio.wait_for(proc.communicate(), 10)
+        self._stub_process = None
 
     @staticmethod
     def _build_generate_cmd(
@@ -175,6 +236,7 @@ class ContextOptSystem(System):
         artifact_dir: str,
         case_id: str,
         workspace: str,
+        metadata_stub_port: int,
         request_timeout: int,
     ) -> list[str]:
         """One subprocess per case. generate.py keeps single-case semantics
@@ -190,6 +252,7 @@ class ContextOptSystem(System):
             "--artifact-dir", artifact_dir,
             "--case-id", case_id,
             "--workspace", workspace,
+            "--metadata-endpoint", f"http://127.0.0.1:{metadata_stub_port}",
             "--request-timeout", str(request_timeout),
         ]
 
@@ -210,8 +273,16 @@ class ContextOptSystem(System):
         if not tmp_dir:
             raise ValueError("tmp_dir is required for ContextOptSystem.run_batch")
 
-        version = await self._ensure_draft_version(candidate_meta.candidate_id, candidate_meta.artifact_dir, tmp_dir)
+        await self._start_metadata_stub(candidate_meta.candidate_id, candidate_meta.artifact_dir, tmp_dir)
+        try:
+            return await self._run_generate(candidate_meta, data_list, tmp_dir)
+        finally:
+            await self._stop_metadata_stub()
 
+    async def _run_generate(
+        self, candidate_meta: CandidateMeta, data_list: list[DataInst], tmp_dir: str,
+    ) -> list[SystemResult]:
+        version = self.metadata_version
         workspace = rollout_workspace(tmp_dir)
         semaphore = asyncio.Semaphore(max(1, self.run_batch_concurrency))
 
@@ -225,6 +296,7 @@ class ContextOptSystem(System):
                 artifact_dir=candidate_meta.artifact_dir,
                 case_id=case_id,
                 workspace=os.path.join(workspace, case_id),
+                metadata_stub_port=self.metadata_stub_port,
                 request_timeout=self.request_timeout,
             )
             async with semaphore:
@@ -283,9 +355,16 @@ class ContextOptSystem(System):
         """
         if not path:
             return []
+        def _gen(path_str: str) -> int:
+            suffix = os.path.splitext(path_str)[1].lstrip(".")
+            return int(suffix) if suffix.isdigit() else -1
+
         rotated = sorted(
-            (p for p in glob.glob(path + ".*") if os.path.isfile(p)),
-            key=lambda p: p[::-1],  # .N with larger N stays longer -> older
+            (
+                p for p in glob.glob(path + ".*")
+                if os.path.isfile(p) and _gen(p) >= 0  # .N only; skip .gz archives
+            ),
+            key=_gen, reverse=True,  # highest .N is the oldest generation
         )
         current = [path] if os.path.isfile(path) else []
         return rotated + current  # oldest generation first, live file last
@@ -323,6 +402,9 @@ class ContextOptSystem(System):
                                             "context_window", "compact_token_ratio"):
                                 with contextlib.suppress(KeyError, ValueError, TypeError):
                                     fields[numeric] = float(fields[numeric])
+                            if m:
+                                # logfmt prefix = the decision's wall clock
+                                fields["ts"] = m.group(1).replace(",", ".")
                             decisions.append(fields)
         except OSError as exc:
             logger.warning("Cannot read decision log %s: %s", self.decision_log, exc)
@@ -468,9 +550,9 @@ class ContextOptSystem(System):
 
                 def _to_span(sp: dict) -> Span:
                     extras = {
-                        key: sp[key] for key in ("start_time", "end_time")
-                        if sp.get(key) is not None
-                    }  # explicit None would fail Span's datetime validation
+                        key: _norm_ts(sp[key]) for key in ("start_time", "end_time")
+                        if sp.get(key) is not None and _norm_ts(sp[key]) is not None
+                    }  # normalized to UTC; explicit None would fail validation
                     return Span(
                         name=sp.get("name", ""),
                         span_type=sp.get("span_type", "span"),
@@ -547,10 +629,10 @@ class ContextOptSystem(System):
                 orphans.append(span)
 
         for d in self._read_compact_decisions(rollout.get("session_id")):
-            decision_span_ts = d.get("ts")
+            decision_ts = _norm_ts(d.get("ts"))
             extras = {}
-            if decision_span_ts:
-                extras["start_time"] = extras["end_time"] = decision_span_ts
+            if decision_ts:
+                extras["start_time"] = extras["end_time"] = decision_ts
             _attach(d.get("trace_id"), Span(
                 name="compaction_decision",
                 span_type="span",
@@ -587,13 +669,19 @@ class ContextOptSystem(System):
             if i < len(summary_texts):
                 output["summary_text"] = summary_texts[i]["text"]
                 output["summary_prompt_head"] = summary_texts[i]["prompt_head"]
-                if summary_texts[i].get("start_ts") or summary_texts[i].get("end_ts"):
-                    # The summarizer call's own wall-clock bounds — makes the
-                    # compaction's position in time explicit: decision ->
-                    # summary -> the request's own model call (parent span
-                    # output, bounded by the parent's start/end times).
-                    compaction_extras["start_time"] = summary_texts[i].get("start_ts")
-                    compaction_extras["end_time"] = summary_texts[i].get("end_ts")
+                # Wall-clock bounds of the summarizer call, normalized to
+                # UTC. The Start row is often killed by the digest's 300k
+                # line cap (it embeds the full history) — fall back to the
+                # same turn's decision timestamp so the span never carries a
+                # fabricated "assembly time" default that would read as
+                # happening after the answer.
+                end_ts = _norm_ts(summary_texts[i].get("end_ts"))
+                start_ts = _norm_ts(summary_texts[i].get("start_ts"))
+                if not start_ts:
+                    start_ts = _norm_ts(d.get("ts"))
+                if start_ts and end_ts:
+                    compaction_extras["start_time"] = start_ts
+                    compaction_extras["end_time"] = end_ts
             _attach(c.get("trace_id"), Span(
                 name="context_compaction",
                 span_type="span",

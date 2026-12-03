@@ -6,6 +6,7 @@ api_keys:
 base_url: "https://antchat.alipay.com/api/anthropic/v1/messages"
 
 ctxopt:
+  compact_smoke: true      # 只取 split 里 compact_calls>0 的 case（压缩冒烟要真触发压缩）
   generate_concurrency: 1
   eval_workers: 4
   train_limit: 1

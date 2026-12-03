@@ -79,6 +79,25 @@ class FeatureSpec(BaseModel):
         default="linear",
         description="How values are scaled before binning: linear or log1p.",
     )
+    higher_is_better: bool | None = Field(
+        default=None,
+        description=(
+            "Direction used when comparing this descriptor for Pareto dominance "
+            "(elite filtering). None falls back to a name-based heuristic "
+            "(cost/latency/token metrics count as lower-is-better). Set it "
+            "explicitly for any domain-specific metric the heuristic cannot know."
+        ),
+    )
+    grid: bool = Field(
+        default=True,
+        description=(
+            "Whether this descriptor also defines a GRID (binned) dimension "
+            "of the MAP-Elites archive. Every spec participates in the Pareto "
+            "elite comparison regardless; grid=False means the descriptor "
+            "shapes which elites survive (e.g. accuracy higher-is-better) "
+            "without partitioning the archive."
+        ),
+    )
     extractor: Callable[[CandidateContext], float | None] | None = Field(
         default=None,
         exclude=True,

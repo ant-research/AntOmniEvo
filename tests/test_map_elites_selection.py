@@ -340,3 +340,99 @@ def test_missing_eval_accuracy_is_unbinned_and_eliminated(tmp_path):
     assert [cid for cid, _ in eliminated] == [unbinned]
     assert "unbinned" in eliminated[0][1]
     assert store.get_meta(binned).state == "pending"
+
+
+def _make_cost_candidate(store, score, cost_yuan, tokens=100.0, latency=1.0):
+    meta = store.create_root(state="pending")
+    store.update_summary_scores(
+        meta.candidate_id,
+        [EvaluationResult(data_id="d1", metric_name="m", score=score, reason="test")],
+    )
+    store.update_summary_metrics(
+        meta.candidate_id,
+        {"system.tokens": tokens, "system.latency": latency, "eval.cost_yuan": cost_yuan},
+    )
+    return meta.candidate_id
+
+
+def _anchor_global_best(store):
+    """A strictly better candidate in its own cell so the dominated elite
+    below is NOT also the global best (eliminate() never retires that)."""
+    meta = store.create_root(state="pending")
+    store.update_summary_scores(
+        meta.candidate_id,
+        [EvaluationResult(data_id="d1", metric_name="m", score=1.0, reason="test")],
+    )
+    store.update_summary_metrics(
+        meta.candidate_id, {"system.tokens": 6_000.0, "system.latency": 5.0},
+    )
+    return meta.candidate_id
+
+
+def test_pareto_filter_uses_declared_descriptor_direction(tmp_path):
+    """higher_is_better=False on the descriptor: same score, more spend
+    -> dominated. With the direction missing (or wrong) the filter would
+    keep the expensive elite and invert the accuracy-vs-cost trade-off."""
+    store = LocalCandidateStore(str(tmp_path), cleanup_unavailable=False)
+    _anchor_global_best(store)
+    cheap = _make_cost_candidate(store, 0.9, 1.0)
+    dominated = _make_cost_candidate(store, 0.9, 5.0)
+    features = _features() + [
+        FeatureSpec(name="eval.cost_yuan", bins=3, scale="log", higher_is_better=False),
+    ]
+    algorithm = MapElitesEvolutionAlgorithm(
+        store, features=features, pareto_filter_elites=True,
+    )
+
+    eliminated = algorithm.eliminate()
+
+    assert [cid for cid, _ in eliminated] == [dominated]
+    assert "dominated cell elite" in eliminated[0][1]
+    assert store.get_meta(cheap).state == "pending"
+
+
+def test_undeclared_direction_keeps_expensive_elite_dominated_by_default(tmp_path):
+    """Without a declared direction an unknown metric name defaults to
+    higher-is-better, so with equal scores the EXPENSIVE elite dominates
+    and the cheap one is retired — the exact failure the declared
+    direction exists to prevent."""
+    store = LocalCandidateStore(str(tmp_path), cleanup_unavailable=False)
+    _anchor_global_best(store)
+    cheap = _make_cost_candidate(store, 0.9, 1.0)
+    expensive = _make_cost_candidate(store, 0.9, 5.0)
+    features = _features() + [
+        FeatureSpec(name="eval.cost_yuan", bins=3, scale="log"),
+    ]
+    algorithm = MapElitesEvolutionAlgorithm(
+        store, features=features, pareto_filter_elites=True,
+    )
+
+    eliminated = algorithm.eliminate()
+
+    assert [cid for cid, _ in eliminated] == [cheap]
+    assert store.get_meta(expensive).state == "pending"
+
+
+def test_nongrid_spec_joins_pareto_filter_but_not_grid(tmp_path):
+    """grid=False: the spec still enters the Pareto comparison (here
+    accuracy higher-is-better retires the less accurate same-cost elite)
+    but the grid stays cost-only — both elites share one cell and
+    feature_dimensions lists no accuracy axis."""
+    store = LocalCandidateStore(str(tmp_path), cleanup_unavailable=False)
+    _anchor_global_best(store)
+    accurate = _make_cost_candidate(store, 0.51, 1.0)
+    inaccurate = _make_cost_candidate(store, 0.50, 1.0)  # same spend cell
+    features = [
+        FeatureSpec(name="eval.cost_yuan", bins=3, scale="log", higher_is_better=False),
+        FeatureSpec(name="eval.accuracy", higher_is_better=True, grid=False),
+    ]
+    store.update_summary_metrics(accurate, {"eval.accuracy": 1.0, "eval.cost_yuan": 1.0})
+    store.update_summary_metrics(inaccurate, {"eval.accuracy": 0.0, "eval.cost_yuan": 1.0})
+    algorithm = MapElitesEvolutionAlgorithm(store, features=features, pareto_filter_elites=True)
+
+    # Same cost value -> same cell, regardless of the accuracy difference.
+    eliminated = algorithm.eliminate()
+
+    assert [cid for cid, _ in eliminated] == [inaccurate]
+    assert algorithm.feature_dimensions == ["eval.cost_yuan"]
+    assert store.get_meta(accurate).state == "pending"
