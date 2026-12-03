@@ -63,21 +63,49 @@ def test_load_ctxopt_dataset_skips_missing_cases(data_dirs):
     assert [i.id for i in train] == ["c1"]
 
 
+def test_compact_smoke_filters_non_compacting_cases(data_dirs):
+    splits_dir, cases_dir = data_dirs
+    split_file = os.path.join(splits_dir, "train.json")
+    records = json.load(open(split_file))
+    records.append({"case_id": "c2", "context_tokens": 200, "compact_calls": 2})
+    with open(split_file, "w") as f:
+        json.dump(records, f)
+    train = load_ctxopt_dataset(split_file, cases_dir, compact_smoke=True)
+    # c1 (compact_calls=0) is dropped; only the compacting case survives.
+    assert [i.id for i in train] == ["c2"]
+
+
+def test_compact_smoke_empty_split_raises(data_dirs):
+    splits_dir, cases_dir = data_dirs
+    split_file = os.path.join(splits_dir, "train.json")  # only c1, compact_calls=0
+    with pytest.raises(ValueError):
+        load_ctxopt_dataset(split_file, cases_dir, compact_smoke=True)
+
+
 def test_baseline_artifact_matches_schema(tmp_path):
-    repo_root = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "..")
-    )
+    repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
     policy_path = os.path.join(repo_root, "tasks", "ctxopt-base", "policy.json")
     policy = json.load(open(policy_path))
-    # Exactly the two tunables declared by the schema — nothing else grows.
-    assert set(policy.keys()) == {"compress_threshold", "compress_instruction"}
+    # Five-key tunable surface: max_history is frozen at the deployment
+    # config (maxHistory=20, above every case's history length — no
+    # observable effect in this dataset, so it left the tunable surface).
+    assert set(policy.keys()) == {
+        "strategy", "compress_threshold", "keep_max_turn",
+        "enable_history_turns", "compress_instruction",
+    }
+    assert policy["strategy"] in ("compact", "slide_window")
     assert 0 < policy["compress_threshold"] <= 1
-    # The schema is a folder with a single policy.json entry.
-    files = CTXOPT_TUNABLE_ARTIFACT_SCHEMA.files
-    assert len(files) == 1
-    assert files[0].name == "policy.json"
-    assert "compress_threshold" in files[0].description
-    assert "compress_instruction" in files[0].description
+    assert isinstance(policy["keep_max_turn"], int) and policy["keep_max_turn"] >= 0
+    assert policy["enable_history_turns"] is False or policy["enable_history_turns"] is True \
+        or isinstance(policy["enable_history_turns"], int)
+    assert policy["compress_instruction"]
+    # The schema describes all five keys for the proposer.
+    desc = CTXOPT_TUNABLE_ARTIFACT_SCHEMA.files[0].description
+    for key in ("strategy", "compress_threshold", "keep_max_turn",
+                "enable_history_turns", "compress_instruction"):
+        assert f"`{key}`" in desc, key
+    assert "max_history" not in desc  # frozen key must not tempt the proposer
+    assert "slide_window" in desc  # both strategy values explained
 
 
 def test_system_reads_wire_trajectory_from_evidence(tmp_path):

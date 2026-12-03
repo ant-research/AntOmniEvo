@@ -67,5 +67,5 @@ Optimizes a low-code agent's context-compression policy (two tunables in `policy
 
 ### MAP-Elites variant (`ctxopt/ctxopt_map_elites.py`)
 
-Quality-diversity archive over a single behavior descriptor: `eval.cost_yuan` — the price formula's output, the rollout's real monetary cost (input ¥10/M, cache-hit ¥1/M, output ¥50/M) in log-scaled bins — with `weighted_score` as within-cell fitness. Preserves diverse low-spend strategies instead of collapsing onto one point of the accuracy-cost trade-off.
+Quality-diversity archive over a single behavior descriptor: `eval.cost_yuan` — the price formula's output, the rollout's real monetary cost (input ¥10/M, cache-hit ¥1/M, output ¥50/M) in 3 spend bands — with `weighted_score` as within-cell fitness. Preserves diverse low-spend strategies instead of collapsing onto one point of the accuracy-cost trade-off. Note: bins use `scale="log"` (`log1p` min-max), but over the rollout's O(¥1–3) range `log1p` is near-linear — read them as roughly equal-width price bands; revisit the descriptor scale when full-budget runs widen the spend range. (README also says "(threshold, instruction) pair" above — the tunable surface is now the full six-key policy, see `ctxopt-tuning-manual.md` §1.)
 

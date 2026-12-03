@@ -58,7 +58,9 @@ async def main():
     logger.info("Starting Context-Strategy Auto-Optimizer")
 
     # ── Dataset ──────────────────────────────────────────────────────────
-    train_dataset, val_dataset = load_ctxopt_split()
+    train_dataset, val_dataset = load_ctxopt_split(
+        compact_smoke=bool(CTXOPT_CFG.get("compact_smoke", False)),
+    )
     logger.info(f"Dataset: train={len(train_dataset)}, val={len(val_dataset)}")
     train_limit = int(CTXOPT_CFG.get("train_limit", 8))
     val_limit = int(CTXOPT_CFG.get("val_limit", 4))

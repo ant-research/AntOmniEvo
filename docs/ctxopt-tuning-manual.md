@@ -2,56 +2,66 @@
 
 对应实验入口：`antomnievo/example/ctxopt/ctxopt.py`（`python -m antomnievo.example.ctxopt.ctxopt`）。
 
-外部运行时脚本位于 `~/work/agentbase/evaluation/antomnievo_context/examples/`，通过 subprocess 调用。其中 `evaluate.py` 已为 ctxopt 精简（只判定 accuracy，不再计算成本/加权分，见 §3.3）；其余脚本未改动。
+外部运行时脚本位于 `~/work/agentbase/evaluation/antomnievo_context/examples/`，通过 subprocess 调用。`evaluate.py` 已为 ctxopt 精简（只判定 accuracy，不再计算成本/加权分，见 §3.3）；`generate.py` 新增 `--metadata-endpoint`；`metadata_stub.py` / `snapshot_config.py` 为注入链新增（见 §3.1）。云端 sync 已退役。
 
 ## 1. 可调参数（tunable artifacts）
 
-初始产物：`tasks/ctxopt-base/policy.json`（基线 threshold 0.5——GLM-5.2 上下文 1M 下的起点）。格式 `agentbase-context-policy-v1`，**恰好两个可调键**：
+初始产物：`tasks/ctxopt-base/policy.json`（与 agentbase 侧 `examples/baseline/policy.json` 逐字节一致）。格式 `agentbase-context-policy-v1`，**恰好五个可调键**：
 
-| 参数 | 基线值 | 用途 |
-|---|---|---|
-| `compress_threshold` | `0.5` | 上下文压缩触发阈值，取值 (0, 1]。越小越早压缩（省 input tokens、多 compaction、丢事实风险高）；越大越晚压缩（贵但保真）。generate.py 会与草稿读回值逐一核对，**必须始终显式声明**。 |
-| `compress_instruction` | `"压缩"` | 压缩模型收到的自然语言指令，决定压缩摘要保留什么。按 sha256 与草稿读回值比对，修改时保持普通字符串值即可。有效指令应明确"保留什么"（数字/参数/命名实体/日期/决策/选项字母等**信息类别**），而非泛泛而谈。 |
+| # | 参数 | 基线值 | 用途 |
+|---|---|---|---|
+| 1 | `strategy` | `"compact"` | 压缩策略类型：`compact`（模型生成摘要替换旧轮，要跑一次摘要模型调用）⇄ `slide_window`（滑窗只保最新消息原文，零模型调用、最便宜但钝）。二者切换是最顶层的设计选择 |
+| 2 | `compress_threshold` | `0.4` | 触发阈值，(0,1]。越小越早压（省 token、丢事实风险高）；必须始终显式声明 |
+| 3 | `keep_max_turn` | `1` | 压缩执行时保留最近 N 轮**原文**不进摘要 |
+| 4 | `enable_history_turns` | `true` | init 阶段历史整轮裁剪：`false`=全保留；`true`=按冻结配置裁；非负 int=保最近 N 轮 |
+| 5 | `compress_instruction` | `"压缩"` | 摘要模型收到的自然语言保留指令（仅 compact 策略生效）。按 sha256 与草稿读回值比对 |
 
-**通用性约束**（schema 中强制，proposer 必须遵守）：指令将被应用于跨领域（法律/金融/代码/多文档 QA…）的**未见过的 case**。必须提炼失败的底层**类别**，禁止把观察到失败的具体话题/题目写进指令（如"股价"、"法条"、某道基准题）——描述方式要保证对没见过的 case 同样有效。拿不准就删掉具体提法、保留抽象规则。
+**已下沉为冻结面**：`max_history`（历史轮上限，快照 `maxHistory=20`）——本数据集 case 历史最多 8 轮，20 上限永远不触发，调它无行为差异且轨迹无专门事件可观测，退出可调面、留在快照冻结配置里。
 
-两者是配对调参：激进的 threshold 需要一条能保住 fact-gate / MCQ 证据的 instruction。proposer 只能改这两个键——其余平台侧配置（`enableContextStrategy`、`contextStrategy.type`、`retainRecentTokens`、model 等）由 Registry 冻结摘要保证不可变，**改了会被 generate.py 拒绝（exit 2）**。schema 见 `antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py`。
+**五键是一个系统**：strategy 选机制、threshold 定时机、keep/init 两键决定机制能看见什么、instruction 塑造产出。候选可能只改子集——proposer 需把它们当作组合调整来判断。
+
+调参提示：激进的 threshold 需要 keep_max_turn/instruction 保住 fact-gate / MCQ 证据。schema 见 `antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py`。
 
 ## 2. 一次 rollout+evaluate 周期的数据流
 
 ```
 candidate policy.json
-  │ sync_compress_config.py   （lx agent pull → 覆写 instruction+threshold → dry-run → save-draft → 读回校验）
-  ▼ ws_draft_<id>（每个 candidate 缓存，见 ContextOptSystem._draft_versions）
-generate.py --case-id … --workspace <tmp>/generate
+  │ metadata_stub.py --snapshot snap-glm51-0.4.json --artifact-dir <候选>
+  │   （快照 + 五键外科 patch，内存态 serve ant_get_meta，端口 18958；每候选批次一个进程）
+  ▼ 本地 server（platform.metadata_api.endpoint → 127.0.0.1:18958）按被 patch 的元数据构建压缩策略
+generate.py --metadata-endpoint http://127.0.0.1:18958 --case-id … --workspace <tmp>/generate
   ▼ <tmp>/generate/<case_id>/rollout.json
 evaluate.py --rollout <tmp>/generate
   ▼ <tmp>/generate/<case_id>/evaluation.json
 SystemResult / EvaluationResult（读回内存后 tmp 目录自动清理）
 ```
 
-tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`sync/<candidate>/`（sync 工作区）、`generate/<case_id>/`（rollout 工作区 + 评分）。
+tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`generate/<case_id>/`（每 case 独立 rollout 子工作区 + 评分）。stub 进程由 `ContextOptSystem._start_metadata_stub/<_stop_metadata_stub` 管理，随批次终止。
+
+**不再 sync 到云端**：候选策略不产生任何平台草稿 `ws_draft_<新id>`，`lx agent save-draft` 完全退出链路。快照 `local/config-snapshots/snap-glm51-0.4.json`（一次性取证自平台，`agent_version ws_draft_51108`）是冻结基座；所有候选都在这个版本上打 patch。附带收益：`keep_max_turn` 平台 DSL 没有可写字段，以前不可调；注入链 patch 的是 server 实际读取的 extInfo/contextStrategy 层，五键全部真实生效。
 
 ## 3. 外部脚本 CLI 全参
 
-### 3.1 sync_compress_config.py —— 产物写回草稿
+### 3.1 本地元数据注入链 —— snapshot + metadata_stub.py
 
-```
-.venv/bin/python sync_compress_config.py \
-  [--agent-code <code>] \             # 默认 agentbase_verify_161486_antomnievo_context_v1
-  [--source-version ws_draft_xxx] \  # 基于哪个版本 pull DSL；缺省为 agent 当前默认配置
-  --artifact-dir <dir> \             # policy.json 目录（或单文件 bundle）
-  --name <draft 名> \                # save 模式必填
-  [--api-key-file <0600 文件>] \       # 默认 local/api-key
-  [--model Kimi-K3-256K] [--no-thinking] \
-  [--lx lx] [--skip-dry-run] [--dry-run-only] \
-  [--workspace <run 目录>]           # 缺省 local/manual-demo/sync-<ts>；实验里指到 tmp 下
-```
+**sync_compress_config.py 已退役**（不再写平台草稿）。替代链路：
 
-- **save 模式**：产出 `sync.json`，末行 stdout 也是同一 JSON；`version`（`ws_draft_<id>`）与 `verified` 是装配入口关心的字段。exit 2 = 读回不匹配。
-- **verify-only**（`--verify-version ws_draft_<id>`，无需 `--name`）：只读回核对，写 `verify.json`，不动平台。
-- 已知坑（2026-11-24）：`lx save-draft` 曾静默丢弃 spec 级 compress 字段（冒烟 ws_draft_47913/47916）；依赖脚本内的读回校验兜底，若 verified=false 先查这里。
-- **模型保持草稿源配置（GLM-5.1，202752 窗口）**：sync 默认不动 models.id；想换模型时显式传 `--model`（注意 Kimi-K3-256K 已验证可过 dry-run，但当前服务器通路未授权该模型）。
+1. **快照** `snapshot_config.py` 一次性取证平台配置 → `local/config-snapshots/snap-glm51-0.4.json`（`agent_code`、`agent_version ws_draft_51108`、`runtime` 全量 extInfo）。快照是冻结基座，正常迭代不需要重拍。
+2. **stub**（每候选批次一个进程，由 `ContextOptSystem` 自动起停）：
+
+   ```
+   PYTHONPATH=evaluation/antomnievo_context .venv/bin/python \
+     evaluation/antomnievo_context/examples/metadata_stub.py \
+     --snapshot local/config-snapshots/snap-glm51-0.4.json \
+     --artifact-dir <候选目录> --port 18958
+   ```
+
+   加载快照 → 按 policy.json 的**五个**可调键在内存里做外科 patch（只改命中的字节，基线产物下与真实平台响应逐字节一致；每次应答前自检防漂移）→ serve `POST /api/v1/meta/agent/ant_get_meta`。patch 落点：
+   - `compress_threshold` → `extInfo.compressThreshold`（字符串风格）
+   - `enable_history_turns` → `extInfo.enableHistoryTurns`（字符串风格）
+   - `compress_instruction`/`keep_max_turn`/`strategy` → `extInfo.contextStrategy` 字符串内（`compressInstruction`/`keepMaxTurn`/`type`）
+   - `max_history` 无 patch（键不存在即不触碰，快照 `maxHistory=20` 为冻结面）
+3. **消费方**：本地 server 的 `platform.metadata_api.endpoint` 指向 `http://127.0.0.1:18958`（`local/server-daily-sse.yaml` 已改好）；generate.py 再用 `--metadata-endpoint` 显式指向 stub，读回候选 policy 五键做匹配校验。
 
 ### 3.2 generate.py —— 真实 SSE rollout
 
@@ -59,7 +69,8 @@ tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`sync/<c
 --api-key-file    # 默认 local/api-key
 --agent-code      # 默认 agentbase_verify_161486_antomnievo_context_v1
 --user-id         # 默认 antomnievo_optimizer（SSE 发起会话的 userId）
---version         # 精确草稿 ws_draft_<id>（必填）
+--version         # 快照的 agent_version（ws_draft_51108，恒定；不再每候选变）
+--metadata-endpoint # http://127.0.0.1:18958（本地 stub；缺省回退平台 URL）
 --artifact-dir    # policy.json 目录（或单文件 bundle；bundle 会物化到 workspace/artifact/）
 --cases           # 默认 local/longbench-demo/cases.d（目录或单文件，惰性加载）
 --case-id <id>    # 可重复 → batch 模式，每 case 一个 <workspace>/<case_id>/ 子工作区
@@ -86,10 +97,10 @@ tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`sync/<c
 | `input_tokens/output_tokens/cache_read_input_tokens` | SSE usage 统计（fresh rollout 即非 null）→ UsageStats |
 | `evidence/<hash>/trajectory.json` | **agent 完整 wire 轨迹**：每个 `agenthub_request` span 含完整请求体（chatInput）与流式响应帧 → SystemResult.trajectory（proposer 可见每次模型调用的输入/输出） |
 | `evidence/<hash>/costs.json` | 按 trace 的调用统计；`purpose_calls.compact` 有值时 → `system.compact_calls` 指标 |
-| 服务器 `event-digest.log` | `MessagesCompactResultEvent`（按 session 过滤）→ `context_compaction` span：token/消息 前后对比 |
+| 服务器 `event-digest.log`（+轮转 `.1~.20`，过期卷 gzip 归档不改名不需要读） | `MessagesCompactResultEvent`（按 session 过滤）→ `context_compaction` span：token/消息 前后对比 |
 | 服务器 `agentbase-diagnostic.log` | `event=should_compact_decision`（含被拒记录）→ `compaction_decision` span：decision/reason/threshold/token 数 |
 | generate 子进程退出码 | 非 0 时 → `generate_failure` span（exit + stderr 尾部），基建失败与答错可区分 |
-| ws_draft_<id> | 写进 `rollout_summary` span 的 `draft_version`——candidate↔平台草稿映射随 run record 持久化 |
+| ws_draft_51108 | 写进 `rollout_summary` span 的 `draft_version`（快照固定版本，不再区分候选草稿） |
 | `elapsed_seconds` | → `system.latency` 指标 |
 | `policy` | `{declared: [...], compress_threshold, instruction_sha256, instruction_source}` |
 
@@ -128,23 +139,31 @@ tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`sync/<c
 
 ## 5. 配置（config/config.yaml，gitignored）
 
-`api_keys`、`base_url` 之外，`ctxopt:` 段只剩流量控制。**平台身份（api key 文件、agent code、userId、event 日志、cases 数据集、草稿 DSL 源）全部走外部脚本自身的 CLI 默认值**（见 §3.1/§3.2），框架侧不再配置：
+`api_keys`、`base_url` 之外，`ctxopt:` 段只剩流量控制。**平台身份（api key 文件、agent code、userId、event 日志、cases 数据集、快照）全部走外部脚本自身的 CLI 默认值**（见 §3.1/§3.2），框架侧不再配置：
 
 ```yaml
 ctxopt:
+  compact_smoke: true  # 只取 split 里 compact_calls>0 的 case。split 按体量升序排，
+                       # 头部 case 远低于压缩阈值（0.4×202752≈81k tokens）根本不触发
+                       # 压缩——冒烟必须开着，否则验的是一条不压缩的空链路
   generate_concurrency: 1
   train_limit: 8       # 控制 rollout 成本：取前 N 个 train case
   val_limit: 4
   batch_size: 2
 ```
 
-## 6. 排障速查
+## 6. 并行运行的日志容量注意
+
+- digest/diagnostic 为 100MB×保留 20 代滚动（本机已由 5 调至 20，约 4GB 峰值占用；过期轮转卷已 gzip 归档）。
+- 压缩事件在 case 结束即被读取，正常并行（优化器间限 2 个以内）安全；**多实验全并行 + 特重 case（40min+）** 时仍建议关注磁盘（`df -h`）与 `.2x` 代是否将被滚出。
+- 释放空间可再 gzip 当下 `.N` 卷（框架读取器只匹配数字后缀，`.gz` 自动跳过）。
+
+## 6.1 排障速查
 
 | 症状 | 排查 |
 |---|---|
-| sync exit 2, `mismatches.compressInstruction` | 草稿里 instruction sha 与 policy.json 不一致：确认 sync 用的是同一 `--artifact-dir`；检查 lx save-draft 丢字段 bug 是否复现（见 §3.1） |
-| sync `draft_id_missing` | lx 输出没解析出 `ws_draft_<id>`：直接看 `sync/<candidate>/lx-*.json` 归档 |
-| generate exit 2 策略不匹配 | candidate 的 policy.json 含被冻结的键/未声明 threshold；对照 §1 只保留两个键 |
+| stub 起不来 / generate 连不上 18958 | metadata_stub.py 首行 stdout 是 JSON `listening…`；端口被占（上一批 stub 未退）或 artifact 校验失败都会提前退出——直接手跑 §3.1 命令看报错 |
+| generate exit 2 策略不匹配 | stub serve 的是另一个候选的 policy（并行时串口）；确认 `--metadata-endpoint` 指的是本候选批次的 stub，policy 五键与产物一致 |
 | evidence 缺失（轨迹只有 rollout_summary） | generate 的 wire evidence 未产出（event log 不可达/被禁）；先查 server log 可达性 |
 | evaluation.json 缺失 | generate 该 case 失败；看 `generate/<case_id>/` 与 batch.json 的 `errors` |
 | subprocess 找不到脚本 | 确认 `agentbase_root` 与 `agentbase-python`（agentbase .venv）配置正确 |
@@ -158,19 +177,19 @@ ctxopt:
 
 | 角色 | 指标 | 说明 |
 |---|---|---|
-| 档位（唯一维度） | `eval.cost_yuan`（log 3 档） | 价格公式的直接产出——`(input×¥10 + cache_hit×¥1 + output×¥50) / 1M` 的实际花费金额。格子即"这次 rollout 花了多少钱"的档位；计费价差内嵌（同 token 量下 cache 命中重的进便宜档） |
+| 档位（唯一维度） | `eval.cost_yuan`（3 档） | 价格公式的直接产出——`(input×¥10 + cache_hit×¥1 + output×¥50) / 1M` 的实际花费金额。格子即"这次 rollout 花了多少钱"的档位；计费价差内嵌（同 token 量下 cache 命中重的进便宜档）。`scale="log"` 用的是 log1p，但单 rollout 花费在 O(¥1~3) 量纲，log1p 近似线性——三档实际近似等宽价格带，等全量跑拉开花费区间后再评估是否换 token 量纲做真比例分箱 |
 | fitness | `weighted_score` | `accuracy × cost_penalty(cost_yuan)`，格内排名、全局最优、score gate |
 
-便宜档的策略即使分数暂时不如贵档，也占格存活——这正是 archive 保住 accuracy–cost 折衷面多样性的机制。档位与打分的分工：**格子按花费金额（价格公式），分数按金额过分段曲线（惩罚公式）**。
+便宜档的策略即使分数暂时不如贵档，也占格存活——这正是 archive 保住 accuracy–cost 折衷面多样性的机制。档位与打分的分工：**格子按花费金额（价格公式），分数按金额过分段曲线（惩罚公式）**。正确率不进网格坐标（已由 fitness 承担），但以 `grid=False` 维度固定参与 Pareto 精英支配比较（`higher_is_better=True`）——同花费下更准者淘汰更差者，格子仍只按花费分档。
 
 ## 8. 组件清单
 
 | 组件 | 路径 |
 |---|---|
-| DataInst / loader | `antomnievo/dataset/ctxopt/longbench_data_inst.py`、`ctxopt_dataset_loader.py`（含 `load_baseline_tokens`） |
+| DataInst / loader | `antomnievo/dataset/ctxopt/longbench_data_inst.py`、`ctxopt_dataset_loader.py` |
 | tunable schema | `antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py` |
 | 初始产物 | `tasks/ctxopt-base/policy.json` |
-| System | `antomnievo/system/ctxopt/ctxopt_system.py`（sync → generate → 读回装配） |
+| System | `antomnievo/system/ctxopt/ctxopt_system.py`（stub 起停 → generate → 读回装配） |
 | Evaluator | `antomnievo/evaluator/ctxopt/ctxopt_evaluator.py`（evaluate.py → 读回评分） |
 | Optimizer | `antomnievo/optimizer/ctxopt/ctxopt_optimizer.py`（tmp 目录生命周期） |
 | 入口 | `antomnievo/example/ctxopt/ctxopt.py`（Pareto）、`ctxopt_map_elites.py`（MAP-Elites 归一化性价比） |

@@ -44,15 +44,30 @@ def _load_case_file(cases_dir: str, case_id: str) -> dict:
 def load_ctxopt_dataset(
     split_file: str,
     cases_dir: str = _DEFAULT_CASES_DIR,
+    compact_smoke: bool = False,
 ) -> list[LongbenchDataInst]:
     """Load one split (``train.json``/``val.json``/``test.json``) as data insts.
 
     Case bodies are loaded lazily from ``cases.d/<case_id>.json`` so the full
     281MB dataset is never read into memory; only the fields the framework
     needs are carried on the inst.
+
+    With ``compact_smoke=True`` only cases whose split record shows
+    ``compact_calls > 0`` are returned, in split order. The split is
+    stratified (domain×difficulty), so head cases sit far below the
+    compression threshold and a smoke run on them would never exercise
+    the compaction path this experiment exists to tune.
     """
+    records = _load_split_records(split_file)
+    if compact_smoke:
+        records = [r for r in records if r.get("compact_calls")]
+        if not records:
+            raise ValueError(
+                f"compact_smoke selected an empty set from {split_file}: "
+                f"no record has compact_calls > 0"
+            )
     instances: list[LongbenchDataInst] = []
-    for record in _load_split_records(split_file):
+    for record in records:
         case_id = record["case_id"]
         try:
             case = _load_case_file(cases_dir, case_id)
@@ -75,15 +90,21 @@ def load_ctxopt_split(
     splits_dir: str = _DEFAULT_SPLITS_DIR,
     cases_dir: str = _DEFAULT_CASES_DIR,
     val_split_file: str = "val.json",
+    compact_smoke: bool = False,
 ) -> tuple[list[LongbenchDataInst], list[LongbenchDataInst]]:
     """Load train and validation datasets from the LongBench split directory.
 
     Returns ``(train_instances, val_instances)``. Cases present in the split
     but missing from the cases directory are skipped with a warning, so the
-    loader never silently invents data.
+    loader never silently invents data. ``compact_smoke`` is forwarded to
+    both splits (see ``load_ctxopt_dataset``).
     """
-    train = load_ctxopt_dataset(os.path.join(splits_dir, "train.json"), cases_dir)
-    val = load_ctxopt_dataset(os.path.join(splits_dir, val_split_file), cases_dir)
+    train = load_ctxopt_dataset(
+        os.path.join(splits_dir, "train.json"), cases_dir, compact_smoke=compact_smoke
+    )
+    val = load_ctxopt_dataset(
+        os.path.join(splits_dir, val_split_file), cases_dir, compact_smoke=compact_smoke
+    )
     logger.info(
         "Loaded ctxopt split from %s: train=%d, val=%d", splits_dir, len(train), len(val),
     )
