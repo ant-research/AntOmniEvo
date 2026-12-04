@@ -654,13 +654,20 @@ class ContextOptSystem(System):
         The concluding `react/compact` ModelCallStart/End events in the
         event digest carry exactly what we could never see before:
         - Start: the summarizer's prompt (what was fed, incl. the
-          compress_instruction applied);
+          compress_instruction applied) — mostly DEAD ON ARRIVAL: the row
+          embeds the full pre-compaction history (~400KB) so the digest's
+          per-line cap truncates it to invalid JSON;
         - End: the assistant response — the ACTUAL compressed summary text.
+          Small (~300 chars) and intact for every compaction, so the End
+          rows are the PRIMARY source: one entry per End, and a preceding
+          readable Start only enriches prompt_head. Pair-READING (Start
+          required) used to discard most histories' only surviving copy.
         Order follows the log; summaries zip onto the compact-result spans.
         """
         if not session_id:
             return []
         out: list[dict] = []
+        start_head: str | None = None  # prompt of the compact call in progress, from its Start row
         try:
             for log_path in self._log_family(self.event_log):
                 with open(log_path, encoding="utf-8", errors="replace") as f:
@@ -670,7 +677,9 @@ class ContextOptSystem(System):
                         try:
                             row = json.loads(line)
                         except ValueError:
-                            continue  # truncated-by-cap line: skip
+                            # truncated-by-cap line — almost always a Start row
+                            # carrying the full history; the End still lands.
+                            continue
                         kind = row.get("event_type")
                         if kind not in ("ModelCallStartEvent", "ModelCallEndEvent"):
                             continue
@@ -684,11 +693,7 @@ class ContextOptSystem(System):
                             continue
                         if kind == "ModelCallStartEvent":
                             messages = data.get("messages") or []
-                            out.append({
-                                "prompt_head": (messages[0].get("content") if messages else "")[:800],
-                                "text": "",
-                                "start_ts": data.get("timestamp"),
-                            })
+                            start_head = (messages[0].get("content") if messages else "")[:800]
                         else:
                             response = data.get("response") or {}
                             content = response.get("content")
@@ -697,12 +702,13 @@ class ContextOptSystem(System):
                                 content = "".join(
                                     b.get("text", "") for b in blocks if isinstance(b, dict)
                                 )
-                            if out:
-                                out[-1]["text"] = content or ""
-                                out[-1]["end_ts"] = data.get("timestamp")
-                            else:
-                                out.append({"prompt_head": "", "text": content or "",
-                                            "start_ts": None, "end_ts": data.get("timestamp")})
+                            out.append({
+                                "prompt_head": start_head or "",
+                                "text": content or "",
+                                "start_ts": None,
+                                "end_ts": data.get("timestamp"),
+                            })
+                            start_head = None
         except OSError as exc:
             logger.warning("Cannot read compaction summaries from %s: %s", self.event_log, exc)
         return out
