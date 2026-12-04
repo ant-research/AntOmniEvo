@@ -681,7 +681,7 @@ def test_total_concurrency_pool_caps_stacked_batches(tmp_path):
     assert overlaps == set()
     assert sorted(reserved) == [5, 5]
 
-    # Restore the default for other tests.
+    # Restore the class default for other tests.
     ContextOptSystem._pool = None
     ContextOptSystem._pool_lock = asyncio.Lock()
-    ContextOptSystem.set_max_total_concurrency(10)
+    ContextOptSystem.set_max_total_concurrency(20)

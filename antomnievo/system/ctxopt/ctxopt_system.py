@@ -147,8 +147,10 @@ class ContextOptSystem(System):
     num_proposals > 1 several run_batch calls are in flight, and without a
     shared budget their per-batch --concurrency numbers would simply add up
     on the single local server. MAX_TOTAL_CONCURRENCY is the empirical safe
-    ceiling of that server for long-context SSE conversations (15 and 20
-    measured 8-44% transport failures; 10 measured zero across ~180 rollouts).
+    ceiling of that server for long-context SSE conversations. The earlier
+    15/20-concurrency ReadError storms were root-caused to the server tearing
+    down reused keep-alive connections mid-request; the adapter now sends
+    Connection: close per turn and 20 measured 0/58 failures.
     Each run_batch reserves min(batch_concurrency, len(data), total) slots
     before launching its generate subprocess and passes the RESERVED amount
     downstream as --concurrency, so second-ranked candidate batches wait
@@ -159,7 +161,8 @@ class ContextOptSystem(System):
     results have been read back.
     """
 
-    MAX_TOTAL_CONCURRENCY: int = 10
+    MAX_TOTAL_CONCURRENCY: int = 20  # root-caused & fixed: Connection:close per turn removes the server's
+                                     # mid-request keep-alive teardown (0/58 failures at 20 vs 15-44% before)
     _pool: ConcurrencyPool | None = None
     _pool_lock = asyncio.Lock()
 
