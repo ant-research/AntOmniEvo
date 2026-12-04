@@ -26,19 +26,21 @@
 
 ```
 candidate policy.json
-  │ metadata_stub.py --snapshot snap-glm51-0.4.json --artifact-dir <候选>
-  │   （快照 + 五键外科 patch，内存态 serve ant_get_meta，端口 18958；每候选批次一个进程）
-  ▼ 本地 server（platform.metadata_api.endpoint → 127.0.0.1:18958）按被 patch 的元数据构建压缩策略
-generate.py --metadata-endpoint http://127.0.0.1:18958 --case-id … --workspace <tmp>/generate
+  │ ContextOptSystem 按 candidate_id 派生合成版本 ws_draft_<哈希>
+  │   并把 {artifact_dir} 原子写进 local/stub-candidates/<版本>.json
+  │ metadata_stub.py（常驻一个进程）按 ?version= 路由：快照 + 该候选五键外科 patch
+  │   + runtime.version 对齐请求版本，内存态 serve ant_get_meta，端口 18958
+  ▼ 本地 server（platform.metadata_api.endpoint → 127.0.0.1:18958）按请求自带的 ?version= 取各候选元数据构建压缩策略
+generate.py --metadata-endpoint http://127.0.0.1:18958 --version ws_draft_<哈希> --case-id … --workspace <tmp>/generate
   ▼ <tmp>/generate/<case_id>/rollout.json
 evaluate.py --rollout <tmp>/generate
   ▼ <tmp>/generate/<case_id>/evaluation.json
 SystemResult / EvaluationResult（读回内存后 tmp 目录自动清理）
 ```
 
-tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`generate/<case_id>/`（每 case 独立 rollout 子工作区 + 评分）。stub 进程由 `ContextOptSystem._start_metadata_stub/<_stop_metadata_stub` 管理，随批次终止。
+tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`generate/`（generate.py **批模式**根工作区，`batch.json` + `<case_id>/` 每 case 子工作区）。框架对每个候选批次**只起一个** generate 子进程（`--concurrency N` 内部 asyncio 并发跑 case，元数据/registry 只拉取校验一次——避免 N 个进程冷启动齐发撞 stub/server 的 accept backlog）；批内失败 case 在批末**串行**补跑一次（无启动竞态）。**多个候选的批次之间完全并行**：每个候选带自己的合成版本打到同一个常驻 stub，stub 按 `?version=` 各回各的配置，不存在候选间的 rollout 锁。stub 进程是常驻共享的（`ContextOptSystem._ensure_metadata_stub`），不再随批次起停；上一个 run 残留的 stub 被 `/health` 探测复用（stub 无候选状态，manifest 目录是唯一事实源）。
 
-**不再 sync 到云端**：候选策略不产生任何平台草稿 `ws_draft_<新id>`，`lx agent save-draft` 完全退出链路。快照 `local/config-snapshots/snap-glm51-0.4.json`（一次性取证自平台，`agent_version ws_draft_51108`）是冻结基座；所有候选都在这个版本上打 patch。附带收益：`keep_max_turn` 平台 DSL 没有可写字段，以前不可调；注入链 patch 的是 server 实际读取的 extInfo/contextStrategy 层，五键全部真实生效。
+**不再 sync 到云端**：候选策略不产生任何平台草稿 `ws_draft_<新id>`，`lx agent save-draft` 完全退出链路。快照 `local/config-snapshots/snap-glm51-0.4.json`（一次性取证自平台，`agent_version ws_draft_51108`）是冻结基座；每个候选在这之上 patch（含生成自己身份的合成版本 —— `ws_draft_<sha256(candidate_id)数字>`，见 `derive_metadata_version`）。附带收益：`keep_max_turn` 平台 DSL 没有可写字段，以前不可调；注入链 patch 的是 server 实际读取的 extInfo/contextStrategy 层，五键全部真实生效。**版本即配置标识**：`ws_draft_51108` 只是基座备案号，rollout 记录里的 `draft_version` 是候选合成版本，可反查唯一候选与其 policy.json；generate.py 的读回校验（`runtime.version == draft_<同数字>`）按版本一一通过，并行候选之间的配置不可能互串。
 
 ## 3. 外部脚本 CLI 全参
 
@@ -47,21 +49,22 @@ tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`generat
 **sync_compress_config.py 已退役**（不再写平台草稿）。替代链路：
 
 1. **快照** `snapshot_config.py` 一次性取证平台配置 → `local/config-snapshots/snap-glm51-0.4.json`（`agent_code`、`agent_version ws_draft_51108`、`runtime` 全量 extInfo）。快照是冻结基座，正常迭代不需要重拍。
-2. **stub**（每候选批次一个进程，由 `ContextOptSystem` 自动起停）：
+2. **stub**（常驻**一个**进程服务所有候选，多版本路由；由 `ContextOptSystem._ensure_metadata_stub` 惰性启动或复用）：
 
    ```
    PYTHONPATH=evaluation/antomnievo_context .venv/bin/python \
      evaluation/antomnievo_context/examples/metadata_stub.py \
      --snapshot local/config-snapshots/snap-glm51-0.4.json \
-     --artifact-dir <候选目录> --port 18958
+     --candidates-dir local/stub-candidates --port 18958
    ```
 
-   加载快照 → 按 policy.json 的**五个**可调键在内存里做外科 patch（只改命中的字节，基线产物下与真实平台响应逐字节一致；每次应答前自检防漂移）→ serve `POST /api/v1/meta/agent/ant_get_meta`。patch 落点：
+   请求到来的 `?version=<ws_draft_N>` 对应 `local/stub-candidates/<N 同名>.json`（内容 `{"artifact_dir": ...}`，优化器原子写入）→ 惰性加载候选 policy.json → **五个**可调键 + `runtime.version` 在内存里做外科 patch（只改命中的字节，基线产物下与真实平台响应逐字节一致；每次应答前自检防漂移）→ serve `POST /api/v1/meta/agent/ant_get_meta`。未注册版本 → 404 `VERSION_NOT_REGISTERED`。patch 落点：
    - `compress_threshold` → `extInfo.compressThreshold`（字符串风格）
    - `enable_history_turns` → `extInfo.enableHistoryTurns`（字符串风格）
    - `compress_instruction`/`keep_max_turn`/`strategy` → `extInfo.contextStrategy` 字符串内（`compressInstruction`/`keepMaxTurn`/`type`）
+   - `runtime.version` → `draft_<请求版本的数字>`（读回校验按版本配对通过）
    - `max_history` 无 patch（键不存在即不触碰，快照 `maxHistory=20` 为冻结面）
-3. **消费方**：本地 server 的 `platform.metadata_api.endpoint` 指向 `http://127.0.0.1:18958`（`local/server-daily-sse.yaml` 已改好）；generate.py 再用 `--metadata-endpoint` 显式指向 stub，读回候选 policy 五键做匹配校验。
+3. **消费方**：本地 server 的 `platform.metadata_api.endpoint` 指向 `http://127.0.0.1:18958`（`local/server-stub-sse.yaml`/`server-daily-sse.yaml` 已改好），server 每个请求按自身携带的 `?version=` 从 stub 取对应候选的元数据——不同候选的会话可并发、互不串配置；generate.py 再用 `--metadata-endpoint` 显式指向 stub，读回候选 policy 五键做匹配校验。
 
 ### 3.2 generate.py —— 真实 SSE rollout
 
@@ -69,7 +72,7 @@ tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`generat
 --api-key-file    # 默认 local/api-key
 --agent-code      # 默认 agentbase_verify_161486_antomnievo_context_v1
 --user-id         # 默认 antomnievo_optimizer（SSE 发起会话的 userId）
---version         # 快照的 agent_version（ws_draft_51108，恒定；不再每候选变）
+--version         # 本候选的合成版本 ws_draft_<sha256(candidate_id) 数字>（ContextOptSystem 派生；读回校验要求 serve 回的 runtime.version 与之配对）
 --metadata-endpoint # http://127.0.0.1:18958（本地 stub；缺省回退平台 URL）
 --artifact-dir    # policy.json 目录（或单文件 bundle；bundle 会物化到 workspace/artifact/）
 --cases           # 默认 local/longbench-demo/cases.d（目录或单文件，惰性加载）
@@ -100,7 +103,7 @@ tmp 目录由 `ContextOptOptimizer._run_and_evaluate` 创建，布局：`generat
 | 服务器 `event-digest.log`（+轮转 `.1~.20`，过期卷 gzip 归档不改名不需要读） | `MessagesCompactResultEvent`（按 session 过滤）→ `context_compaction` span：token/消息 前后对比 |
 | 服务器 `agentbase-diagnostic.log` | `event=should_compact_decision`（含被拒记录）→ `compaction_decision` span：decision/reason/threshold/token 数 |
 | generate 子进程退出码 | 非 0 时 → `generate_failure` span（exit + stderr 尾部），基建失败与答错可区分 |
-| ws_draft_51108 | 写进 `rollout_summary` span 的 `draft_version`（快照固定版本，不再区分候选草稿） |
+| ws_draft_<候选合成版本> | 写进 `rollout_summary` span 的 `draft_version`（每候选唯一、可反查其 policy.json；基座快照版本 `ws_draft_51108` 仅备案于 stub 启动日志） |
 | `elapsed_seconds` | → `system.latency` 指标 |
 | `policy` | `{declared: [...], compress_threshold, instruction_sha256, instruction_source}` |
 
@@ -162,8 +165,8 @@ ctxopt:
 
 | 症状 | 排查 |
 |---|---|
-| stub 起不来 / generate 连不上 18958 | metadata_stub.py 首行 stdout 是 JSON `listening…`；端口被占（上一批 stub 未退）或 artifact 校验失败都会提前退出——直接手跑 §3.1 命令看报错 |
-| generate exit 2 策略不匹配 | stub serve 的是另一个候选的 policy（并行时串口）；确认 `--metadata-endpoint` 指的是本候选批次的 stub，policy 五键与产物一致 |
+| stub 起不来 / generate 连不上 18958 | metadata_stub.py 首行 stdout 是 JSON `listening…`；端口 18958 被别的进程占用（如另一个实验的 stub）会在启动时退出——`curl http://127.0.0.1:18958/health` 看占用者（snapshot_id/candidates_dir 是否与本次实验一致；一致同样可复用） |
+| generate exit 2 策略不匹配 | ① `VERSION_NOT_REGISTERED`（404）：候选 manifest 未写进 `local/stub-candidates/`——检查 `ContextOptSystem.stub_candidates_dir` 与 stub 启动参数是否同一目录；② 真·不匹配：该候选 policy.json 与读回五键对照，此时**不会有候选间串配置**（版本路由隔离，同版本只会映射到同一候选） |
 | evidence 缺失（轨迹只有 rollout_summary） | generate 的 wire evidence 未产出（event log 不可达/被禁）；先查 server log 可达性 |
 | evaluation.json 缺失 | generate 该 case 失败；看 `generate/<case_id>/` 与 batch.json 的 `errors` |
 | subprocess 找不到脚本 | 确认 `agentbase_root` 与 `agentbase-python`（agentbase .venv）配置正确 |
@@ -177,7 +180,7 @@ ctxopt:
 
 | 角色 | 指标 | 说明 |
 |---|---|---|
-| 档位（唯一维度） | `eval.cost_yuan`（3 档） | 价格公式的直接产出——`(input×¥10 + cache_hit×¥1 + output×¥50) / 1M` 的实际花费金额。格子即"这次 rollout 花了多少钱"的档位；计费价差内嵌（同 token 量下 cache 命中重的进便宜档）。`scale="log"` 用的是 log1p，但单 rollout 花费在 O(¥1~3) 量纲，log1p 近似线性——三档实际近似等宽价格带，等全量跑拉开花费区间后再评估是否换 token 量纲做真比例分箱 |
+| 档位（唯一维度） | `eval.cost_yuan`（3 档） | 价格公式的直接产出——`(input×¥10 + cache_hit×¥1 + output×¥50) / 1M` 的实际花费金额。格子即"这次 rollout 花了多少钱"的档位；计费价差内嵌（同 token 量下 cache 命中重的进便宜档）。三档为**线性等宽价格带**（单 rollout 花费集中 O(¥1~3) 窄区间，log 无增益） |
 | fitness | `weighted_score` | `accuracy × cost_penalty(cost_yuan)`，格内排名、全局最优、score gate |
 
 便宜档的策略即使分数暂时不如贵档，也占格存活——这正是 archive 保住 accuracy–cost 折衷面多样性的机制。档位与打分的分工：**格子按花费金额（价格公式），分数按金额过分段曲线（惩罚公式）**。正确率不进网格坐标（已由 fitness 承担），但以 `grid=False` 维度固定参与 Pareto 精英支配比较（`higher_is_better=True`）——同花费下更准者淘汰更差者，格子仍只按花费分档。

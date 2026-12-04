@@ -1,6 +1,7 @@
 """Unit tests for the ctxopt experiment wiring (dataset/loader, system, evaluator)."""
 import json
 import os
+import re
 
 import pytest
 
@@ -489,3 +490,198 @@ def test_cost_penalty_piecewise_shape():
     assert all(a <= b for a, b in zip(values, values[1:]))
     # Score bounds: accuracy keeps the final score in [0, 1].
     assert all(0.0 <= 1 - v <= 1.0 for v in values)
+
+
+def test_generate_batch_cmd_shape():
+    """Batch mode: ONE generate.py invocation, repeated --case-id, internal
+    asyncio concurrency (--concurrency), single --metadata-endpoint root."""
+    cmd = ContextOptSystem._build_generate_batch_cmd(
+        agentbase_python="py", scripts_dir="/s", version="ws_draft_1",
+        artifact_dir="/a", case_ids=["c1", "c2", "c3"], workspace="/w",
+        metadata_stub_port=18958, request_timeout=600, concurrency=10,
+    )
+    assert cmd[:2] == ["py", "/s/generate.py"]
+    assert cmd[cmd.index("--concurrency") + 1] == "10"
+    case_ids = [v for k, v in zip(cmd, cmd[1:]) if k == "--case-id"]
+    assert case_ids == ["c1", "c2", "c3"]
+    assert cmd[cmd.index("--metadata-endpoint") + 1] == "http://127.0.0.1:18958"
+
+
+def test_read_batch_statuses(tmp_path):
+    """batch.json parsed into per-case statuses; a missing/corrupt file (a
+    crashed batch process) returns None so callers fall back to serial."""
+    import antomnievo.system.ctxopt.ctxopt_system as mod
+
+    good = tmp_path / "b1"
+    good.mkdir()
+    (good / "batch.json").write_text(json.dumps({
+        "cases": [
+            {"case_id": "c1", "exit": 0, "errors": []},
+            {"case_id": "c2", "exit": 2, "errors": ["metadata_transport_failure"]},
+        ],
+    }))
+    statuses = mod.ContextOptSystem._read_batch_statuses(str(good))
+    assert statuses["c1"]["exit"] == 0 and statuses["c1"]["stderr_tail"] is None
+    assert statuses["c2"]["exit"] == 2
+    assert "metadata_transport_failure" in statuses["c2"]["stderr_tail"]
+    assert mod.ContextOptSystem._read_batch_statuses(str(tmp_path)) is None
+    (good / "batch.json").write_text("not json{")
+    assert mod.ContextOptSystem._read_batch_statuses(str(good)) is None
+
+
+def test_concurrent_run_batches_run_in_parallel(tmp_path):
+    """Parallel candidate rollouts: each run_batch derives its own version and
+    registers its own manifest before generating — two candidates in flight
+    never wait on each other and never share a version (a shared version is
+    what used to force the global rollout lock)."""
+    import asyncio
+
+    from antomnievo.model.candidate_data import CandidateMeta
+    import antomnievo.system.ctxopt.ctxopt_system as mod
+
+    async def scenario():
+        # A temp registration dir keeps the test off the shared deployment dir.
+        system = ContextOptSystem(concurrency=1, stub_candidates_dir=str(tmp_path / "cand"))
+        system._stub_started = True  # resident stub assumed; not spawned here
+        in_flight: list[str] = []
+        overlaps: set[tuple[str, str]] = set()
+        registered: list[tuple[str, str, str]] = []
+
+        async def fake_generate(candidate_meta, data_list, tmp_dir, version, batch_concurrency):
+            in_flight.append(candidate_meta.candidate_id)
+            await asyncio.sleep(0.05)  # widen the overlap window
+            for other in in_flight:
+                if other != candidate_meta.candidate_id:
+                    overlaps.add((other, candidate_meta.candidate_id)
+                                  if other < candidate_meta.candidate_id
+                                  else (candidate_meta.candidate_id, other))
+            in_flight.remove(candidate_meta.candidate_id)
+            registered.append((candidate_meta.candidate_id, version, candidate_meta.artifact_dir))
+            return []
+
+        system._run_generate = fake_generate
+        metas = [
+            CandidateMeta(candidate_id=cid, artifact_dir=f"/a/{cid}", state="pending")
+            for cid in ("candA", "candB")
+        ]
+        await asyncio.gather(*(system.run_batch(m, [], tmp_dir="/tmp/x") for m in metas))
+        return overlaps, registered
+
+    overlaps, registered = asyncio.run(scenario())
+    # The two rollouts overlapped in time — no serialization.
+    assert overlaps == {("candA", "candB")}
+    # Each candidate ran under its own derived version, pointing at its own
+    # artifact dir, and the manifests landed in the candidates dir.
+    versions = {v for _, v, _ in registered}
+    assert len(versions) == 2
+    for candidate_id, version, artifact_dir in registered:
+        assert version == mod.derive_metadata_version(candidate_id)
+        manifest = tmp_path / "cand" / f"{version}.json"
+        assert json.loads(manifest.read_text()) == {"artifact_dir": artifact_dir}
+
+
+def test_derive_metadata_version():
+    """Deterministic, ws_draft_[1-9][0-9]*-shaped, distinct per candidate."""
+    import antomnievo.system.ctxopt.ctxopt_system as mod
+
+    assert mod.derive_metadata_version("candA") == mod.derive_metadata_version("candA")
+    assert mod.derive_metadata_version("candA") != mod.derive_metadata_version("candB")
+    for cid in ("candA", "root-0", "x" * 100):
+        version = mod.derive_metadata_version(cid)
+        assert re.fullmatch(r"ws_draft_[1-9][0-9]*", version), version
+
+
+def test_register_candidate_manifest_is_atomic_and_idempotent(tmp_path):
+    """The manifest write is tempfile+rename (readers never see partial JSON)
+    and rewriting the same version replaces in place (epoch rerun of the same
+    candidate re-registers the same mapping)."""
+    import antomnievo.system.ctxopt.ctxopt_system as mod
+
+    cdir = str(tmp_path / "cand")
+    mod._register_candidate(cdir, "ws_draft_42", "/a/one")
+    first = json.loads((tmp_path / "cand" / "ws_draft_42.json").read_text())
+    assert first == {"artifact_dir": "/a/one"}
+    mod._register_candidate(cdir, "ws_draft_42", "/a/one")
+    assert json.loads((tmp_path / "cand" / "ws_draft_42.json").read_text()) == first
+    # No leftover temp files in the registration dir.
+    assert sorted(p.name for p in (tmp_path / "cand").iterdir()) == ["ws_draft_42.json"]
+
+
+def test_ctxopt_smoke_env_overrides(monkeypatch):
+    """CTXOPT_SMOKE=1 applies the smoke table; without the flag config.yaml
+    passes through unchanged (official values stay the single source)."""
+    from antomnievo.common.config.ctxopt_overrides import apply_ctxopt_env_overrides
+
+    official = {"api_keys": ["k"], "ctxopt": {"compact_smoke": False, "train_limit": 182, "val_limit": 66}}
+
+    untouched = apply_ctxopt_env_overrides(json.loads(json.dumps(official)))
+    assert untouched == official  # no flag -> file wins, nothing injected
+
+    monkeypatch.setenv("CTXOPT_SMOKE", "1")
+    smoked = apply_ctxopt_env_overrides(json.loads(json.dumps(official)))
+    assert smoked["ctxopt"]["compact_smoke"] is True
+    assert smoked["ctxopt"]["train_limit"] == 10
+    assert smoked["ctxopt"]["val_limit"] == 4
+    assert smoked["api_keys"] == ["k"]
+    # Off-list keys keep their config.yaml values
+    assert "generate_concurrency" not in smoked["ctxopt"]
+
+
+def test_total_concurrency_pool_caps_stacked_batches(tmp_path):
+    """The shared ConcurrencyPool is the WHOLE-instance workload cap: two
+    candidate batches whose combined --concurrency would exceed
+    MAX_TOTAL_CONCURRENCY must serialize on pool slots, never stack on the
+    single local server (the empirical 15/20-concurrency failure mode)."""
+    import asyncio
+
+    from antomnievo.common.utils.concurrency_pool import ConcurrencyPool
+    from antomnievo.model.candidate_data import CandidateMeta
+
+    async def scenario(max_total: int, per_batch_concurrency: int):
+        # Fresh pool per scenario: class-level _pool persists across tests.
+        ContextOptSystem._pool = None
+        ContextOptSystem._pool_lock = asyncio.Lock()
+        ContextOptSystem.set_max_total_concurrency(max_total)
+        system = ContextOptSystem(
+            concurrency=per_batch_concurrency,
+            stub_candidates_dir=str(tmp_path / f"cand-{max_total}"),
+        )
+        system._stub_started = True
+        in_flight: list[str] = []
+        overlaps: set[tuple[str, str]] = set()
+        reserved: list[int] = []
+
+        async def fake_generate(candidate_meta, data_list, tmp_dir, version, batch_concurrency):
+            in_flight.append(candidate_meta.candidate_id)
+            reserved.append(batch_concurrency)
+            await asyncio.sleep(0.05)
+            for other in in_flight:
+                if other != candidate_meta.candidate_id:
+                    overlaps.add((other, candidate_meta.candidate_id)
+                                 if other < candidate_meta.candidate_id
+                                 else (candidate_meta.candidate_id, other))
+            in_flight.remove(candidate_meta.candidate_id)
+            return []
+
+        system._run_generate = fake_generate
+        inst = type("I", (), {"id": "c1"})
+        # 5 cases per batch → each batch asks min(per_batch_concurrency, 5, max_total).
+        metas = [CandidateMeta(candidate_id=cid, artifact_dir="/a", state="pending")
+                 for cid in ("candA", "candB")]
+        await asyncio.gather(*(system.run_batch(m, [inst()] * 5, tmp_dir="/tmp/x") for m in metas))
+        return overlaps, reserved
+
+    # 10 total, each batch wants 5 → both fit → parallel + each reserved 5.
+    overlaps, reserved = asyncio.run(scenario(max_total=10, per_batch_concurrency=10))
+    assert overlaps == {("candA", "candB")}
+    assert sorted(reserved) == [5, 5]
+
+    # 8 total: two batches of 5 would stack to 10 > 8 → second MUST wait.
+    overlaps, reserved = asyncio.run(scenario(max_total=8, per_batch_concurrency=10))
+    assert overlaps == set()
+    assert sorted(reserved) == [5, 5]
+
+    # Restore the default for other tests.
+    ContextOptSystem._pool = None
+    ContextOptSystem._pool_lock = asyncio.Lock()
+    ContextOptSystem.set_max_total_concurrency(10)

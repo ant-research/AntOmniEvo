@@ -10,9 +10,8 @@ the descriptor and the fitness share the same absolute cost scale:
                         of the rollout: (input x 10 + cache_hit x 1 +
                         output x 50) / 1M yuan. Bins are spend bands in
                         yuan, directly readable as "what this rollout
-                        costs". scale="log" applies log1p, but over the
-                        typical O(1-3) yuan range log1p is near-linear —
-                        read the 3 bins as roughly equal-width price bands.
+                        costs". Linear bins: spend values sit in a narrow
+                        O(yuan 1-3) band, equal-width price bands.
     fitness (within-cell ranking):
       avg_score = weighted_score = accuracy x (1 - cost_penalty(cost_yuan))
 
@@ -33,6 +32,7 @@ import os
 import yaml
 
 from antomnievo.common.config.config import setup_logging
+from antomnievo.common.config.ctxopt_overrides import apply_ctxopt_env_overrides
 from antomnievo.dataset.ctxopt.ctxopt_dataset_loader import load_ctxopt_split
 from antomnievo.evaluator.ctxopt.ctxopt_evaluator import ContextOptEvaluator
 from antomnievo.evolution_algorithm.features import FeatureSpec
@@ -53,7 +53,7 @@ _CONFIG_FILE = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
 )
 with open(_CONFIG_FILE, encoding="utf-8") as _f:
-    _cfg = yaml.safe_load(_f)
+    _cfg = apply_ctxopt_env_overrides(yaml.safe_load(_f))
 ANTCHAT_API_KEYS = _cfg["api_keys"]
 ANTCHAT_BASE_URL = _cfg["base_url"]
 CTXOPT_CFG = _cfg.get("ctxopt") or {}
@@ -96,14 +96,14 @@ async def main():
     # elites). accuracy is grid=False: it joins the PARETO comparison
     # only, higher-is-better — same spend, more accurate => dominates.
     features = [
-        FeatureSpec(name="eval.cost_yuan", bins=3, scale="log", higher_is_better=False),
+        FeatureSpec(name="eval.cost_yuan", bins=4, scale="linear", higher_is_better=False),
         FeatureSpec(name="eval.accuracy", higher_is_better=True, grid=False),
     ]
     evolution_algorithm = MapElitesEvolutionAlgorithm(
         candidate_store=candidate_store,
         features=features,
-        max_candidate_num=6,
-        elite_per_cell=2,
+        max_candidate_num=4,
+        elite_per_cell=1,
         pareto_filter_elites=True,
         seed=42,
     )
@@ -117,7 +117,7 @@ async def main():
     )
 
     proposer = PiCodingAgentProposer(
-        api_key=ANTCHAT_API_KEYS[1],
+        api_key=ANTCHAT_API_KEYS[0],
         base_url=ANTCHAT_BASE_URL,
         tunable_artifact_schema=CTXOPT_TUNABLE_ARTIFACT_SCHEMA,
         candidate_store=candidate_store,
@@ -141,14 +141,14 @@ async def main():
         candidate_store=candidate_store,
         train_dataset=train_dataset,
         val_dataset=val_dataset,
-        batch_size=int(CTXOPT_CFG.get("batch_size", 2)),
+        batch_size=int(CTXOPT_CFG.get("batch_size", 5)),
         budget=Budget(
-            max_iterations=int(CTXOPT_CFG.get("max_iterations", 100)),
-            max_elapsed_seconds=int(CTXOPT_CFG.get("max_elapsed_seconds", 12 * 3600)),
+            max_iterations=int(CTXOPT_CFG.get("max_iterations", 1000)),
+            max_elapsed_seconds=int(CTXOPT_CFG.get("max_elapsed_seconds", 20 * 3600)),
         ),
-        num_proposals=1,
+        num_proposals=2,
         max_reflection_iterations=2,
-        min_improvement_per_batch=0.0,
+        min_improvement_per_batch=2.0,
         initial_artifacts_dir=INITIAL_ARTIFACTS_DIR,
     )
 
