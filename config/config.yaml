@@ -7,7 +7,7 @@ base_url: "https://antchat.alipay.com/api/anthropic/v1/messages"
 
 ctxopt:
   compact_smoke: false     # 全量不过滤（train 182 / val 66 全进）；冒烟跑用 CTXOPT_SMOKE=1（见 antomnievo/common/config/ctxopt_overrides.py）
-  generate_concurrency: 10 # 单候选批内并发请求数；全局上限由 ContextOptSystem.MAX_TOTAL_CONCURRENCY=10 约束（实证安全值：15/20 并发有 8~44% 传输失败率）
+  generate_concurrency: 20 # 单候选批内并发请求数；全局上限由 ContextOptSystem.MAX_TOTAL_CONCURRENCY=20 约束（root cause 已修：Connection:close 每轮新连接，20 并发实证 0/58 失败）
   eval_workers: 20
   train_limit: 182        # train 全量
   batch_size: 5         # 每个候选跑完整 train 集（一次槽位占用即全量扫）
