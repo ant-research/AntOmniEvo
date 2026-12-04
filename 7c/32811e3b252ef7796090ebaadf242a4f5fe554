@@ -1,0 +1,23 @@
+antomnievo/system/ctxopt/ctxopt_system.py
+  s_e342054521e61b::t_b6679b73ec1a57 150-153,164-165
+tests/test_ctxopt.py
+  s_e342054521e61b::t_3a6532610a0c78 684,687
+config/config.yaml
+  s_e342054521e61b::t_fa975eeb382f4c 10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "7c32811e3b252ef7796090ebaadf242a4f5fe554",
+  "prompts": {},
+  "sessions": {
+    "s_e342054521e61b": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "2dc5bf85-45b3-4a73-984a-5343ae3f9b0d",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
