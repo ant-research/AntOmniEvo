@@ -1,16 +1,15 @@
 # Repo-local credentials (gitignored via /config/). Used by:
 #   api_keys / base_url -> PiCodingAgentProposer (proposer LLM)
 api_keys:
-  - qiMqCkGBHMrlb1j3JHZORIyclY14smOI
+  - WYFxjpTUK8kGxBAZWx97PoEdQfOn1Ig0
   - qiMqCkGBHMrlb1j3JHZORIyclY14smOI
 base_url: "https://antchat.alipay.com/api/anthropic/v1/messages"
 
 ctxopt:
-  compact_smoke: true      # 只取 split 里 compact_calls>0 的 case（压缩冒烟要真触发压缩）
-  generate_concurrency: 1
-  eval_workers: 4
-  train_limit: 1
-  val_limit: 1
-  batch_size: 1
-  max_iterations: 1
-  max_elapsed_seconds: 1800
+  compact_smoke: false     # 全量不过滤（train 182 / val 66 全进）；冒烟跑用 CTXOPT_SMOKE=1（见 antomnievo/common/config/ctxopt_overrides.py）
+  generate_concurrency: 10 # 单候选批内并发请求数；全局上限由 ContextOptSystem.MAX_TOTAL_CONCURRENCY=10 约束（实证安全值：15/20 并发有 8~44% 传输失败率）
+  eval_workers: 20
+  train_limit: 182        # train 全量
+  batch_size: 5         # 每个候选跑完整 train 集（一次槽位占用即全量扫）
+  val_limit: 66           # val 全量
+  max_elapsed_seconds: 72000   # 20h

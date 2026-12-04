@@ -3,13 +3,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import glob
+import hashlib
 import json
 import logging
 import os
 import re
+import shutil
+import tempfile
 import time
 from datetime import datetime, timezone
 
+from antomnievo.common.utils.concurrency_pool import ConcurrencyPool
 from antomnievo.interface.data_inst import DataInst
 from antomnievo.interface.system import System
 from antomnievo.model.candidate_data import CandidateMeta
@@ -41,15 +45,40 @@ _DEFAULT_DECISION_LOG = os.path.join(
     _DEFAULT_AGENTBASE_ROOT, "logs", "agentbase", "agentbase-diagnostic.log"
 )
 # Local-metadata-injection chain: the config snapshot captured once from the
-# platform, served per-candidate by metadata_stub.py (patches the candidate's
-# six tunable keys into the snapshot in memory). This replaces the old
-# sync-to-platform drafts: no lx, no cloud drafts, and keep_max_turn — which
-# has no writable DSL field — becomes a real tunable because the patch goes
-# through the runtime-metadata extInfo layer the server actually reads.
+# platform, served per-candidate by ONE resident metadata_stub.py — every
+# candidate owns a synthetic version (derived from its id) under which the
+# stub patches that candidate's tunable keys (the tunable-key surface is
+# defined by the ctxopt artifact def) plus runtime.version into the frozen
+# snapshot in memory, routing by the ant_get_meta ?version= param. This
+# replaces the old sync-to-platform drafts: no lx, no cloud drafts, and
+# keep_max_turn — which has no writable DSL field — becomes a real tunable
+# because the patch goes through the runtime-metadata extInfo layer the
+# server actually reads. Versions are per-candidate, so candidate rollouts
+# run in parallel (no serialization) and each rollout's recorded
+# draft_version uniquely identifies the config that ran.
 _DEFAULT_SNAPSHOT = os.path.join(
     _DEFAULT_AGENTBASE_ROOT, "local", "config-snapshots", "snap-glm51-0.4.json"
 )
+_DEFAULT_STUB_CANDIDATES_DIR = os.path.join(
+    _DEFAULT_AGENTBASE_ROOT, "local", "stub-candidates"
+)
 _DEFAULT_METADATA_STUB_PORT = 18958
+
+
+def derive_metadata_version(candidate_id: str) -> str:
+    """Synthetic ws_draft_<digits> version for a candidate, deterministic.
+
+    The version is the durable identity of a candidate's patched config:
+    rollout records, the stub's routing table and generate.py's read-back
+    verification (runtime.version == draft_<digits>) all key on it. The
+    digits are the decimal value of the first 15 hex chars of sha256 —
+    first digit is forced nonzero to satisfy ws_draft_[1-9][0-9]*.
+    """
+    digest = hashlib.sha256(candidate_id.encode("utf-8")).hexdigest()[:15]
+    number = int(digest, 16) or 1  # all-zero hex is impossible but stay safe
+    if str(number)[0] == "0":  # unreachable for int(), documents the invariant
+        number += 1
+    return f"ws_draft_{number}"
 
 
 def _norm_ts(value):
@@ -78,21 +107,76 @@ def rollout_workspace(tmp_dir: str) -> str:
     return os.path.join(tmp_dir, "generate")
 
 
+def _register_candidate(candidates_dir: str, version: str, artifact_dir: str) -> None:
+    """Point <version> at the candidate's artifact dir for the resident stub.
+
+    The stub reads <candidates_dir>/<version>.json lazily per request, so this
+    is the ONLY coupling between optimizer and stub: registering a candidate
+    needs no stub restart, and a manifest rewrite for the same version (an
+    epoch rerun of the same candidate) is idempotent — same id, same derived
+    version, same artifact dir. Written tempfile+rename so the stub never
+    reads a half-written manifest.
+    """
+    os.makedirs(candidates_dir, exist_ok=True)
+    payload = json.dumps({"artifact_dir": os.path.realpath(artifact_dir)})
+    fd, tmp_path = tempfile.mkstemp(dir=candidates_dir, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+        os.replace(tmp_path, os.path.join(candidates_dir, f"{version}.json"))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+
 class ContextOptSystem(System):
     """System that rolls out the candidate policy against LongBench cases.
 
     Uses the agentbase venv Python to run the external ``generate.py`` as a
-    subprocess. Candidate policies never touch the platform: a local
-    ``metadata_stub.py`` serves the frozen config snapshot with the
-    candidate's six tunable keys patched in, and both the local AgentBase
-    server (its ``platform.metadata_api.endpoint``) and generate.py's
-    read-back verification consume that stub — same contract as the real
-    platform, zero cloud drafts.
+    subprocess. Candidate policies never touch the platform: ONE resident
+    ``metadata_stub.py`` serves the frozen config snapshot with ANY
+    candidate's tunable keys patched in, routing by the per-candidate
+    synthetic version (``derive_metadata_version``). Both the local
+    AgentBase server (its ``platform.metadata_api.endpoint``) and
+    generate.py's read-back verification consume that stub — same contract
+    as the real platform, zero cloud drafts.
+
+    TOTAL concurrency is capped across ALL candidate slots via a shared
+    ConcurrencyPool (same pattern as TerminalBenchSystem): with
+    num_proposals > 1 several run_batch calls are in flight, and without a
+    shared budget their per-batch --concurrency numbers would simply add up
+    on the single local server. MAX_TOTAL_CONCURRENCY is the empirical safe
+    ceiling of that server for long-context SSE conversations (15 and 20
+    measured 8-44% transport failures; 10 measured zero across ~180 rollouts).
+    Each run_batch reserves min(batch_concurrency, len(data), total) slots
+    before launching its generate subprocess and passes the RESERVED amount
+    downstream as --concurrency, so second-ranked candidate batches wait
+    instead of stacking load onto the server.
 
     Rollout workspaces happen inside the ``tmp_dir`` threaded in by the
     optimizer, so intermediate artifacts are cleaned up automatically once
     results have been read back.
     """
+
+    MAX_TOTAL_CONCURRENCY: int = 10
+    _pool: ConcurrencyPool | None = None
+    _pool_lock = asyncio.Lock()
+
+    @classmethod
+    def set_max_total_concurrency(cls, total: int) -> None:
+        if cls._pool is not None:
+            raise RuntimeError(
+                "Cannot change MAX_TOTAL_CONCURRENCY after the pool has been created"
+            )
+        cls.MAX_TOTAL_CONCURRENCY = total
+
+    @classmethod
+    async def _get_pool(cls) -> ConcurrencyPool:
+        async with cls._pool_lock:
+            if cls._pool is None:
+                cls._pool = ConcurrencyPool(cls.MAX_TOTAL_CONCURRENCY)
+        return cls._pool
 
     def __init__(
         self,
@@ -104,6 +188,7 @@ class ContextOptSystem(System):
         event_log: str = _DEFAULT_EVENT_LOG,
         decision_log: str = _DEFAULT_DECISION_LOG,
         snapshot: str = _DEFAULT_SNAPSHOT,
+        stub_candidates_dir: str = _DEFAULT_STUB_CANDIDATES_DIR,
         metadata_stub_port: int = _DEFAULT_METADATA_STUB_PORT,
     ):
         """Platform identity (api key file, agent code, SSE user, event log,
@@ -125,8 +210,8 @@ class ContextOptSystem(System):
         # in the event digest).
         self.event_log = event_log
         self.decision_log = decision_log
-        # Snapshot's frozen draft identity — the one version every rollout
-        # "runs as". Read once; the stub ignores version gating.
+        # Snapshot's frozen base identity — validated once; candidates run
+        # under DERIVED versions, each also ws_draft_<digits>-shaped.
         self.snapshot = snapshot
         with open(snapshot, encoding="utf-8") as f:
             snap = json.load(f)
@@ -136,7 +221,11 @@ class ContextOptSystem(System):
                 f"config snapshot {snapshot} lacks a valid agent_version "
                 f"(got {self.metadata_version!r})"
             )
+        # The resident stub reads candidate registrations from here; this
+        # system is the ONLY writer (atomic manifest per candidate).
+        self.stub_candidates_dir = stub_candidates_dir
         self.metadata_stub_port = metadata_stub_port
+        self._stub_started = False
 
     def system_description(self) -> str:
         return _CTXOPT_SYSTEM_DESCRIPTION
@@ -160,72 +249,120 @@ class ContextOptSystem(System):
         stdout, stderr = await process.communicate()
         return process.returncode, stdout, stderr, time.monotonic() - t0
 
-    async def _start_metadata_stub(
-        self, candidate_id: str, artifact_dir: str, tmp_dir: str,
-    ) -> None:
-        """Serve the candidate's patched config snapshot for this batch.
+    async def _ensure_metadata_stub(self) -> None:
+        """Bring up (or attach to) the ONE resident multi-candidate stub.
 
-        One metadata_stub.py subprocess per candidate batch, on the port the
-        local AgentBase server is configured to read (its
-        ``platform.metadata_api.endpoint``). No lx, no platform drafts: the
-        stub patches all six tunable keys into the frozen snapshot in memory
-        and serves the ant_get_meta contract — including keep_max_turn, which
-        has no writable DSL field and is only tunable through this injection
-        path (the server's compaction runtime reads it from the
-        extInfo/contextStrategy layer the stub patches).
+        The stub is version-routing and stateless about candidates: it reads
+        <stub_candidates_dir>/<version>.json manifests on demand, so it is
+        started once and reused for every candidate. If a stub from a
+        previous (possibly crashed) optimizer run still answers /health with
+        the same snapshot and candidates dir, we attach to it — its manifest
+        directory is the shared source of truth, not its process age.
+        Networks of candidate rollouts then all hit this single endpoint,
+        each with its own ?version=.
         """
+        if self._stub_started:
+            return
+        # realpath (not just abspath): the stub's /health reports its
+        # candidates_dir Path.resolve()-d, and on mac /tmp -> /private/tmp —
+        # probe comparison must be on the same canonical form.
+        candidates_dir = os.path.realpath(self.stub_candidates_dir)
+        if self._probe_existing_stub(candidates_dir):
+            self._stub_started = True
+            return
         cmd = [
             self.agentbase_python,
             os.path.join(self.scripts_dir, "metadata_stub.py"),
             "--snapshot", self.snapshot,
-            "--artifact-dir", artifact_dir,
+            "--candidates-dir", candidates_dir,
             "--port", str(self.metadata_stub_port),
         ]
         logger.info(
-            "Serving candidate %s via local metadata stub :%d (snapshot=%s, version=%s)",
-            candidate_id, self.metadata_stub_port, os.path.basename(self.snapshot), self.metadata_version,
+            "Starting resident metadata stub :%d (snapshot=%s, candidates_dir=%s)",
+            self.metadata_stub_port, os.path.basename(self.snapshot), candidates_dir,
         )
         t0 = time.monotonic()
+        # Stub logs every request to stdout; collecting that on a PIPE we
+        # never drain would wedge the stub once the OS pipe buffer (64KB)
+        # fills — hours into a full run, every handler thread blocks inside
+        # print() and the endpoint stops answering. Send it to a real log
+        # file instead (kept open for the stub's lifetime).
+        stub_log_path = os.path.join(self.agentbase_root, "logs", "agentbase", "metadata-stub.log")
+        os.makedirs(os.path.dirname(stub_log_path), exist_ok=True)
+        self._stub_log = open(stub_log_path, "ab")
         self._stub_process = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=self.agentbase_root,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stdout=self._stub_log,
+            stderr=asyncio.subprocess.STDOUT,
         )
         # Wait for the HTTP server to accept connections before rollouts fire.
-        import urllib.request
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             if self._stub_process.returncode is not None:
-                _, stderr = await self._stub_process.communicate()
                 raise RuntimeError(
                     f"metadata_stub.py exited early (rc={self._stub_process.returncode}): "
-                    f"{stderr.decode('utf-8', errors='replace')[:2000]}"
+                    f"{self._stub_log_tail(stub_log_path)}"
                 )
-            try:
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{self.metadata_stub_port}/", timeout=1,
-                ) as resp:
-                    resp.read(1)
+            if self._probe_existing_stub(candidates_dir):
                 break
-            except urllib.error.HTTPError:
-                break  # any HTTP answer (even 404) proves the stub is up
-            except Exception:
-                await asyncio.sleep(0.2)
-        logger.info("Metadata stub ready in %.1fs", time.monotonic() - t0)
+            await asyncio.sleep(0.2)
+        else:
+            raise RuntimeError(
+                f"metadata_stub.py did not become ready on :{self.metadata_stub_port} within 30s"
+            )
+        self._stub_started = True
+        logger.info("Resident metadata stub ready in %.1fs", time.monotonic() - t0)
+
+    @staticmethod
+    def _stub_log_tail(path: str, limit: int = 2000) -> str:
+        """Tail of the stub's log file — its startup errors surface there."""
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                f.seek(max(0, f.tell() - limit))
+                return f.read().decode("utf-8", errors="replace")
+        except OSError:
+            return "(no stub log)"
+
+    def _probe_existing_stub(self, candidates_dir: str) -> bool:
+        """True when a live stub on our port serves the same snapshot+dir.
+
+        A /health answer with a DIFFERENT snapshot or candidates dir means
+        some other experiment owns the endpoint — probe fails, and a fresh
+        spawn attempt will surface the bind conflict as its startup error.
+        """
+        import urllib.error
+        import urllib.request
+        try:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{self.metadata_stub_port}/health", timeout=2,
+            ) as resp:
+                data = json.loads(resp.read().decode("utf-8")).get("data") or {}
+        except Exception:
+            return False
+        return (
+            data.get("candidates_dir") == candidates_dir
+            and data.get("snapshot_id")
+            and data.get("agent_code")
+        )
 
     async def _stop_metadata_stub(self) -> None:
         proc = getattr(self, "_stub_process", None)
-        if proc is None or proc.returncode is not None:
+        log = getattr(self, "_stub_log", None)
+        try:
+            if proc is not None and proc.returncode is None:
+                proc.terminate()
+                with contextlib.suppress(asyncio.TimeoutError, RuntimeError):
+                    # Only ONE owner terminates the stub this process spawned;
+                    # a reused (probed) stub has _stub_process None and is left
+                    # for its owner / the next run's health probe.
+                    await asyncio.wait_for(proc.wait(), 10)
+        finally:
             self._stub_process = None
-            return
-        proc.terminate()
-        with contextlib.suppress(asyncio.TimeoutError, RuntimeError):
-            # communicate() drains the pipes so the transport closes cleanly
-            # (proc.wait() alone leaves them to the GC and logs
-            # "Event loop is closed" noise at interpreter shutdown).
-            await asyncio.wait_for(proc.communicate(), 10)
-        self._stub_process = None
+            if log is not None:
+                log.close()
+                self._stub_log = None
 
     @staticmethod
     def _build_generate_cmd(
@@ -256,6 +393,65 @@ class ContextOptSystem(System):
             "--request-timeout", str(request_timeout),
         ]
 
+    @staticmethod
+    def _build_generate_batch_cmd(
+        *,
+        agentbase_python: str,
+        scripts_dir: str,
+        version: str,
+        artifact_dir: str,
+        case_ids: list[str],
+        workspace: str,
+        metadata_stub_port: int,
+        request_timeout: int,
+        concurrency: int,
+    ) -> list[str]:
+        """ONE generate.py subprocess for the whole batch: repeated --case-id
+        puts it in batch mode, whose internal asyncio workers pull cases off
+        a queue at --concurrency. Metadata/registry/binding happen ONCE per
+        batch instead of once per subprocess — no cold-start burst of N
+        processes racing the stub/server (the accept-backlog failures we saw
+        with per-case spawning)."""
+        cmd = [
+            agentbase_python,
+            os.path.join(scripts_dir, "generate.py"),
+            "--version", version,
+            "--artifact-dir", artifact_dir,
+            "--workspace", workspace,
+            "--metadata-endpoint", f"http://127.0.0.1:{metadata_stub_port}",
+            "--request-timeout", str(request_timeout),
+            "--concurrency", str(max(1, concurrency)),
+        ]
+        for case_id in case_ids:
+            cmd += ["--case-id", case_id]
+        return cmd
+
+    @staticmethod
+    def _read_batch_statuses(workspace: str) -> dict[str, dict] | None:
+        """Parse generate.py batch-mode batch.json into per-case statuses.
+
+        Returns None when the file is absent/unparseable — the batch process
+        crashed before writing it; callers fall back to a serial rerun.
+        """
+        path = os.path.join(workspace, "batch.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                batch = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(batch, dict):
+            return None
+        statuses: dict[str, dict] = {}
+        for rec in batch.get("cases") or []:
+            if not isinstance(rec, dict) or not rec.get("case_id"):
+                continue
+            errors = rec.get("errors") or []
+            statuses[str(rec["case_id"])] = {
+                "exit": rec.get("exit"),
+                "stderr_tail": "\n".join(str(e) for e in errors)[:8000] if errors else None,
+            }
+        return statuses
+
     async def run_batch(
         self,
         candidate_meta: CandidateMeta,
@@ -273,22 +469,76 @@ class ContextOptSystem(System):
         if not tmp_dir:
             raise ValueError("tmp_dir is required for ContextOptSystem.run_batch")
 
-        await self._start_metadata_stub(candidate_meta.candidate_id, candidate_meta.artifact_dir, tmp_dir)
-        try:
-            return await self._run_generate(candidate_meta, data_list, tmp_dir)
-        finally:
-            await self._stop_metadata_stub()
+        # Version = config identity: this candidate's synthetic draft version,
+        # under which the resident stub serves its patched snapshot. Register
+        # (idempotently) then fire the generate batch — parallel candidates
+        # each carry their own version, so no cross-candidate lock is needed.
+        # The stub itself is NOT stopped here: it is resident and shared by
+        # every candidate slot (a stale one from a crashed run is detected
+        # and reused via /health, so leftover processes are harmless).
+        version = derive_metadata_version(candidate_meta.candidate_id)
+        await self._ensure_metadata_stub()
+        _register_candidate(self.stub_candidates_dir, version, candidate_meta.artifact_dir)
+        # Shared TOTAL workload cap across every candidate slot in flight:
+        # reserve min(batch ask, batch size, pool total) slots before firing
+        # the generate subprocess, and pass the RESERVED amount downstream as
+        # --concurrency so several candidates' batches can never stack beyond
+        # the server's empirical safe ceiling. Lower-ranked batches wait in
+        # pool.slot() — the request never reaches an overloaded server.
+        slots = min(self.run_batch_concurrency, len(data_list), self.MAX_TOTAL_CONCURRENCY)
+        pool = await self._get_pool()
+        async with pool.slot(slots):
+            return await self._run_generate(candidate_meta, data_list, tmp_dir, version, slots)
 
     async def _run_generate(
-        self, candidate_meta: CandidateMeta, data_list: list[DataInst], tmp_dir: str,
+        self, candidate_meta: CandidateMeta, data_list: list[DataInst],
+        tmp_dir: str, version: str, batch_concurrency: int,
     ) -> list[SystemResult]:
-        version = self.metadata_version
         workspace = rollout_workspace(tmp_dir)
-        semaphore = asyncio.Semaphore(max(1, self.run_batch_concurrency))
+        case_ids = [d.id for d in data_list]
 
         statuses: dict[str, dict] = {}
+        t0 = time.monotonic()
+        if len(case_ids) > 1:
+            # Fresh workspace semantics: a stale <tmp>/generate must not
+            # leak completed sub-workspaces into this batch.
+            shutil.rmtree(workspace, ignore_errors=True)
+            cmd = self._build_generate_batch_cmd(
+                agentbase_python=self.agentbase_python,
+                scripts_dir=self.scripts_dir,
+                version=version,
+                artifact_dir=candidate_meta.artifact_dir,
+                case_ids=case_ids,
+                workspace=workspace,
+                metadata_stub_port=self.metadata_stub_port,
+                request_timeout=self.request_timeout,
+                concurrency=batch_concurrency,
+            )
+            returncode, _stdout, stderr, _ = await self._run_subprocess(cmd)
+            elapsed = time.monotonic() - t0
+            batch_statuses = self._read_batch_statuses(workspace)
+            logger.info(
+                "generate.py batch finished in %.1fs (exit %d, %d cases, concurrency=%d)",
+                elapsed, returncode, len(case_ids), batch_concurrency,
+            )
+            if batch_statuses is None:
+                logger.error(
+                    "generate.py batch crashed before writing batch.json (exit %d); "
+                    "cases will be rerun serially. stderr: %s",
+                    returncode, stderr.decode("utf-8", errors="replace")[-2000:],
+                )
+            else:
+                statuses.update(batch_statuses)
 
-        async def _rollout_one(case_id: str) -> None:
+        # Serial (re)run for any case the batch did not complete — covers
+        # per-case infra failures AND a crashed batch process. Serial means
+        # no stub/server accept burst, so the earlier failure mode cannot
+        # recur on this pass.
+        to_run = [cid for cid in case_ids if statuses.get(cid, {}).get("exit") != 0]
+        for case_id in to_run:
+            logger.warning("(re)running case %s serially (status=%s)",
+                           case_id, statuses.get(case_id, {}).get("exit"))
+            shutil.rmtree(os.path.join(workspace, case_id), ignore_errors=True)
             cmd = self._build_generate_cmd(
                 agentbase_python=self.agentbase_python,
                 scripts_dir=self.scripts_dir,
@@ -299,30 +549,15 @@ class ContextOptSystem(System):
                 metadata_stub_port=self.metadata_stub_port,
                 request_timeout=self.request_timeout,
             )
-            async with semaphore:
-                t0 = time.monotonic()
-                returncode, stdout, stderr, _ = await self._run_subprocess(cmd)
-            elapsed = time.monotonic() - t0
+            rc, _out, err, _ = await self._run_subprocess(cmd)
             statuses[case_id] = {
-                "exit": returncode,
-                "stderr_tail": stderr.decode("utf-8", errors="replace")[-2000:],
+                "exit": rc,
+                "stderr_tail": err.decode("utf-8", errors="replace")[-8000:] or None,
             }
-            if returncode != 0:
-                logger.error(
-                    "generate.py failed for %s (exit code %d) in %.1fs:\nstdout: %s\nstderr: %s",
-                    case_id, returncode, elapsed,
-                    stdout.decode("utf-8", errors="replace")[:1000],
-                    stderr.decode("utf-8", errors="replace")[:1000],
-                )
-            else:
-                logger.info("generate.py: %s done in %.1fs", case_id, elapsed)
-
-        t0 = time.monotonic()
-        await asyncio.gather(*(_rollout_one(d.id) for d in data_list))
         logger.info(
-            "generate.py completed in %.1fs for candidate %s (%d cases, concurrency=%d)",
+            "generate.py completed in %.1fs for candidate %s (%d cases, batch_concurrency=%d, serial_reruns=%d)",
             time.monotonic() - t0, candidate_meta.candidate_id, len(data_list),
-            self.run_batch_concurrency,
+            batch_concurrency, len(to_run),
         )
 
         # Assemble SystemResults from the rollout.json files generate.py wrote.

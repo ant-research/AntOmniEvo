@@ -20,6 +20,7 @@ import os
 import yaml
 
 from antomnievo.common.config.config import setup_logging
+from antomnievo.common.config.ctxopt_overrides import apply_ctxopt_env_overrides
 from antomnievo.dataset.ctxopt.ctxopt_dataset_loader import load_ctxopt_split
 from antomnievo.evaluator.ctxopt.ctxopt_evaluator import ContextOptEvaluator
 from antomnievo.evolution_algorithm.pareto_frontier import ParetoFrontierEvolutionAlgorithm
@@ -39,7 +40,7 @@ _CONFIG_FILE = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
 )
 with open(_CONFIG_FILE, encoding="utf-8") as _f:
-    _cfg = yaml.safe_load(_f)
+    _cfg = apply_ctxopt_env_overrides(yaml.safe_load(_f))
 ANTCHAT_API_KEYS = _cfg["api_keys"]
 ANTCHAT_BASE_URL = _cfg["base_url"]
 CTXOPT_CFG = _cfg.get("ctxopt") or {}
