@@ -53,7 +53,7 @@ _API_KEYS_FILE = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "config-local", "config.yaml")
 )
 with open(_API_KEYS_FILE, encoding="utf-8") as _f:
-    ANTCHAT_API_KEY = yaml.safe_load(_f)["api_keys"][1]
+    ANTCHAT_API_KEY = yaml.safe_load(_f)["api_keys"][2]
 
 
 async def main():
@@ -76,7 +76,7 @@ async def main():
     #from datetime import datetime
     #workspace_dir = os.path.join(os.path.dirname(__file__), "workspace", "rag_pipeline_" + datetime.now().strftime("%Y%m%d_%H%M%S"))
     #os.makedirs(workspace_dir, exist_ok=True)
-    workspace_dir = '/Users/jacklv/work/antomnievo/antomnievo/example/rag/workspace/rag_pipeline_20261129_210306'
+    workspace_dir = '/Users/jacklv/work/antomnievo/antomnievo/example/rag/workspace/rag_pipeline_wo_mara_3_202612051049'
     logger.info("Workspace: %s", workspace_dir)
 
     # ── Components ───────────────────────────────────────────────────────────
@@ -105,7 +105,7 @@ async def main():
         candidate_store=candidate_store,
         evaluator=evaluator,
         data_schema=CANDIDATE_DATA_SCHEMA,
-        model="glm-5.2",
+        model="glm-5.1",
         max_turns=200,
         timeout=3600,
         concurrency=10,
@@ -124,11 +124,11 @@ async def main():
         train_dataset=train_dataset,
         val_dataset=val_dataset,
         batch_size=6,
-        budget=Budget(max_iterations=1000, max_elapsed_seconds=30 * 60 * 60),
+        budget=Budget(max_iterations=1000, max_elapsed_seconds=20 * 60 * 60),
         num_proposals=2,
         initial_artifacts_dir=INITIAL_ARTIFACTS_DIR,
-        max_reflection_iterations=3,
-        min_improvement_per_batch=2.0,
+        #max_reflection_iterations=3,
+        #min_improvement_per_batch=2.0,
     )
 
     # ── Run ──────────────────────────────────────────────────────────────────
