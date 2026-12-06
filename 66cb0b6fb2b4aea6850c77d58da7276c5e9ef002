@@ -1,0 +1,100 @@
+config/config.yaml
+  s_c3813a2ac91557::t_6c1fcd74d4500a 9
+tests/test_ctxopt.py
+  s_c3813a2ac91557::t_8b6d9703d3a693 89-91,94,102,105,107
+  s_c3813a2ac91557::t_f7312596ce5924 86,92-93,95-96,98-101,103-104,106,108
+  s_c3813a2ac91557::t_1b3228e5ac496c 66-84
+tests/test_map_elites_selection.py
+  s_c3813a2ac91557::t_9331096ec451df 414-415,418,421-426,428-438
+  s_c3813a2ac91557::t_11dbc0e71e1ec4 419-420
+  s_c3813a2ac91557::t_d4746aeeb335a6 345-357,372-375,378-382,384,391-393,399,401-411,413
+  s_c3813a2ac91557::t_2518447ef47c08 358-371,377,390,394-398,400,412
+  s_c3813a2ac91557::t_a12a5b4b6939e5 416-417,427
+  s_c3813a2ac91557::t_7aca6a95ba2b9f 343-344,376,383,385-389
+antomnievo/system/ctxopt/ctxopt_system.py
+  s_c3813a2ac91557::t_21094e1c23359d 55-73,553-555,632,634-635,672-684
+  s_c3813a2ac91557::t_256a3640fb3a90 163,165-175,179-180,182,185-186,188-219,221-222,228
+  s_c3813a2ac91557::t_e927add565454f 358-361,363-367
+  s_c3813a2ac91557::t_d09aaac7d41950 220,223-227
+  s_c3813a2ac91557::t_1e6354715aa280 43-52,85-94,106-107,128-139,239,255,276-280,282-285,299
+  s_c3813a2ac91557::t_1407c7f164a50c 405-407
+  s_c3813a2ac91557::t_e1d16dbbc56264 4,9,11,53-54
+antomnievo/dataset/ctxopt/ctxopt_dataset_loader.py
+  s_c3813a2ac91557::t_80299ac379283d 47,54-55,61-68,70
+  s_c3813a2ac91557::t_a2ed32d7511ce1 93,99-100,102-107
+  s_c3813a2ac91557::t_ffe4cfbf5349f3 56-59
+docs/ctxopt-tuning-manual.md
+  s_c3813a2ac91557::t_929089a4bf66a7 23
+  s_c3813a2ac91557::t_dfaea2370f72e3 165
+  s_c3813a2ac91557::t_e6b4f66e42f347 39-40
+  s_c3813a2ac91557::t_a12a5b4b6939e5 183
+  s_c3813a2ac91557::t_a0f4373e3c313c 5
+  s_c3813a2ac91557::t_78e0eefbe75a44 103
+  s_c3813a2ac91557::t_28260094804ca7 45,47,49-52,55-58,60-62
+  s_c3813a2ac91557::t_c3deab0cd6d365 142
+  s_c3813a2ac91557::t_220b87fec76e4c 63
+  s_c3813a2ac91557::t_91731a2d3505b3 30,41,59,64,166
+  s_c3813a2ac91557::t_1735cfc6a123f7 29,31-32
+  s_c3813a2ac91557::t_da6f214412a3ed 53-54
+  s_c3813a2ac91557::t_a10fa8ef919da1 72-73
+  s_c3813a2ac91557::t_494eec3c24f794 146-148
+  s_c3813a2ac91557::t_c290099d9ca13f 9,16-19,21
+  s_c3813a2ac91557::t_f8fde3c09355d0 100,155-161
+  s_c3813a2ac91557::t_d51e9616d1b125 189
+  s_c3813a2ac91557::t_ba6aef09b10dc6 192
+  s_c3813a2ac91557::t_80f24b96becb5c 180
+  s_c3813a2ac91557::t_74ae96f7bffc9c 11-15
+antomnievo/example/ctxopt/ctxopt_map_elites.py
+  s_c3813a2ac91557::t_bf3718f8658409 11-15
+  s_c3813a2ac91557::t_d08f63fd549e19 74-76
+  s_c3813a2ac91557::t_890d9d7056c7ff 98-99,101,104
+  s_c3813a2ac91557::t_a12a5b4b6939e5 96-97,100
+  s_c3813a2ac91557::t_86d8ebe45f4b3a 93-95
+antomnievo/example/README.md
+  s_c3813a2ac91557::t_c35a49498ab448 70
+antomnievo/evolution_algorithm/map_elites.py
+  s_c3813a2ac91557::t_a12a5b4b6939e5 143-145,147
+  s_c3813a2ac91557::t_51d4424a6246b2 489,493
+  s_c3813a2ac91557::t_804db0f69bf1c4 534
+  s_c3813a2ac91557::t_52f3a2da4823c1 560-565
+  s_c3813a2ac91557::t_87534187aba2c2 467
+  s_c3813a2ac91557::t_2d65c9a0119292 146,148-149
+antomnievo/evolution_algorithm/features/specs.py
+  s_c3813a2ac91557::t_e874a65de9455d 91-92,94-98
+  s_c3813a2ac91557::t_7ae0b8127cafec 93,99-100
+  s_c3813a2ac91557::t_68e79fb92339e0 82-90
+antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py
+  s_c3813a2ac91557::t_8f2ccd5ebf96b3 6-9
+  s_c3813a2ac91557::t_196c7df52db22e 42,48
+  s_c3813a2ac91557::t_9b022f7abc752a 31-32
+  s_c3813a2ac91557::t_a460afd7bc1c63 55
+  s_8b83b38cd67d57::t_fc37bdce4a87d9 60,63-64,69
+  s_c3813a2ac91557::t_7d38997f744f0e 13
+  s_c3813a2ac91557::t_d57c3e35fd7360 5,10,15-30,34-41,43-45,49-54,56-59,61-62,65-68,70
+antomnievo/example/ctxopt/ctxopt.py
+  s_c3813a2ac91557::t_6ca6c41e06cd46 61-63
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "66cb0b6fb2b4aea6850c77d58da7276c5e9ef002",
+  "prompts": {},
+  "sessions": {
+    "s_8b83b38cd67d57": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "9d3d4c8b-da3e-4fcf-851b-88fce29714eb",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    },
+    "s_c3813a2ac91557": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "534d83c3-b38c-49eb-af52-ef3904c00400",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
