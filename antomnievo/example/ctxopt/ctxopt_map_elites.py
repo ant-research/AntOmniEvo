@@ -35,7 +35,7 @@ from antomnievo.common.config.config import setup_logging
 from antomnievo.common.config.ctxopt_overrides import apply_ctxopt_env_overrides
 from antomnievo.dataset.ctxopt.ctxopt_dataset_loader import load_ctxopt_split
 from antomnievo.evaluator.ctxopt.ctxopt_evaluator import ContextOptEvaluator
-from antomnievo.evolution_algorithm.features import FeatureSpec
+from antomnievo.evolution_algorithm.features import FeatureSpec, feature_specs_from_config
 from antomnievo.evolution_algorithm.map_elites import MapElitesEvolutionAlgorithm
 from antomnievo.model.budget import Budget
 from antomnievo.model.candidate_data_schema import CANDIDATE_DATA_SCHEMA
@@ -79,7 +79,11 @@ async def main():
     val_dataset = val_dataset[: int(CTXOPT_CFG.get("val_limit", 4))]
 
     # ── Workspace ────────────────────────────────────────────────────────
-    workspace_dir = os.path.join(
+    # CTXOPT_WORKSPACE reuses an existing run's workspace: the candidate
+    # store + statistics.json checkpoint drive optimizer resume ("Resuming
+    # from checkpoint"), so an interrupted run continues from the last
+    # completed iteration instead of re-evaluating the root.
+    workspace_dir = os.environ.get("CTXOPT_WORKSPACE") or os.path.join(
         os.path.dirname(__file__), "workspace",
         "ctxopt_map_elites-"
         + __import__("datetime").datetime.now().strftime("%Y%m%d_%H%M%S"),
@@ -95,10 +99,22 @@ async def main():
     # wrong direction would make the Pareto filter prefer EXPENSIVE
     # elites). accuracy is grid=False: it joins the PARETO comparison
     # only, higher-is-better — same spend, more accurate => dominates.
-    features = [
-        FeatureSpec(name="eval.cost_yuan", bins=4, scale="linear", higher_is_better=False),
-        FeatureSpec(name="eval.accuracy", higher_is_better=True, grid=False),
-    ]
+    # (system.latency axis REMOVED: wall time is dominated by harness
+    # floor and run-day upstream drift rather than by policy — measured
+    # 1.11x vs 1.46x baseline for the IDENTICAL policy across runs. The
+    # time signal lives in the evaluator's scoring penalty, not here.)
+    # Feature specs are config-driven via ctxopt.features (each entry accepts
+    # every FeatureSpec field): setting that dimension's value_range pins it to
+    # FIXED bounds; omitting value_range keeps the ADAPTIVE range that tracks
+    # the observed population. Without a ctxopt.features section the built-in
+    # default below applies.
+    features = feature_specs_from_config(
+        CTXOPT_CFG.get("features"),
+        default=[
+            FeatureSpec(name="eval.cost_yuan", bins=4, scale="linear", higher_is_better=False),
+            FeatureSpec(name="eval.accuracy", higher_is_better=True, grid=False),
+        ],
+    )
     evolution_algorithm = MapElitesEvolutionAlgorithm(
         candidate_store=candidate_store,
         features=features,
@@ -108,12 +124,28 @@ async def main():
         seed=42,
     )
 
+    # Single source for the time guard: config.yaml's time_* keys feed BOTH
+    # the scorer (time_start/time_zero penalty) and the system's per-case
+    # watchdog (case_hard_timeout) — no duplicated 1800 literals.
+    time_start = float(CTXOPT_CFG.get("time_start_seconds", 900))
+    time_zero = float(CTXOPT_CFG.get("time_zero_seconds", 1800))
+
     system = ContextOptSystem(
         concurrency=int(CTXOPT_CFG.get("generate_concurrency", 1)),
+        # runtime kill line mirrors the scorer's zero-score line
+        case_hard_timeout=int(time_zero),
     )
 
     evaluator = ContextOptEvaluator(
         workers=int(CTXOPT_CFG.get("eval_workers", 4)),
+        time_start_seconds=time_start,
+        time_zero_seconds=time_zero,
+        # "absolute": one uniform yuan line for every case; the line itself
+        #             is ctxopt.cost_over_line_yuan (default ¥30, at/after
+        #             which the accurate answer scores 0, linear below).
+        # "relative": per-case over-line vs that case's official baseline.
+        cost_baseline_mode=str(CTXOPT_CFG.get("cost_baseline_mode", "absolute")),
+        absolute_over_line_yuan=float(CTXOPT_CFG.get("cost_over_line_yuan", 30.0)),
     )
 
     proposer = PiCodingAgentProposer(

@@ -84,12 +84,25 @@ async def main():
         max_candidate_num=3,
     )
 
+    # Single source for the time guard (see ctxopt_map_elites.py): config
+    # feeds BOTH the scorer's penalty line and the runtime watchdog.
+    time_start = float(CTXOPT_CFG.get("time_start_seconds", 900))
+    time_zero = float(CTXOPT_CFG.get("time_zero_seconds", 1800))
+
     system = ContextOptSystem(
         concurrency=int(CTXOPT_CFG.get("generate_concurrency", 10)),
+        case_hard_timeout=int(time_zero),
     )
 
     evaluator = ContextOptEvaluator(
         workers=int(CTXOPT_CFG.get("eval_workers", 10)),
+        time_start_seconds=time_start,
+        time_zero_seconds=time_zero,
+        # "absolute": one uniform yuan line for every case; the line itself
+        #             is ctxopt.cost_over_line_yuan (default ¥30).
+        # "relative": per-case over-line vs that case's official baseline.
+        cost_baseline_mode=str(CTXOPT_CFG.get("cost_baseline_mode", "absolute")),
+        absolute_over_line_yuan=float(CTXOPT_CFG.get("cost_over_line_yuan", 30.0)),
     )
 
     proposer = PiCodingAgentProposer(
