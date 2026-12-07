@@ -1,0 +1,24 @@
+antomnievo/proposer/base_proposer.py
+  s_dc15953ae14e61::t_e603abc13b21b7 508-511
+  s_dc15953ae14e61::t_1e667671064139 520-525
+antomnievo/example/rag/rag_pipeline.py
+  s_dc15953ae14e61::t_8ac709080ece65 76,78
+  s_dc15953ae14e61::t_a088147225b613 129-130
+  s_dc15953ae14e61::t_b38aecccf42d4a 77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "6289f9d7c8a7bef4a8c47ccc5778f50cc7bc7f6d",
+  "prompts": {},
+  "sessions": {
+    "s_dc15953ae14e61": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "198f90b3-8bfd-4842-a000-3c1981e19380",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
