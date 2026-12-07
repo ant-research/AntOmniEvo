@@ -87,25 +87,23 @@ def test_baseline_artifact_matches_schema(tmp_path):
     repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
     policy_path = os.path.join(repo_root, "tasks", "ctxopt-base", "policy.json")
     policy = json.load(open(policy_path))
-    # Five-key tunable surface: max_history is frozen at the deployment
-    # config (maxHistory=20, above every case's history length — no
-    # observable effect in this dataset, so it left the tunable surface).
+    # Three-key tunable surface: keep_max_turn / enable_history_turns /
+    # max_history are out of the search space this study (agentbase runtime
+    # defaults match the retired values' observable behavior in this
+    # dataset), so they are absent from BOTH the base policy and the
+    # proposer-facing schema.
     assert set(policy.keys()) == {
-        "strategy", "compress_threshold", "keep_max_turn",
-        "enable_history_turns", "compress_instruction",
+        "strategy", "compress_threshold", "compress_instruction",
     }
     assert policy["strategy"] in ("compact", "slide_window")
     assert 0 < policy["compress_threshold"] <= 1
-    assert isinstance(policy["keep_max_turn"], int) and policy["keep_max_turn"] >= 0
-    assert policy["enable_history_turns"] is False or policy["enable_history_turns"] is True \
-        or isinstance(policy["enable_history_turns"], int)
     assert policy["compress_instruction"]
-    # The schema describes all five keys for the proposer.
+    # The schema describes all three keys for the proposer — and nothing else.
     desc = CTXOPT_TUNABLE_ARTIFACT_SCHEMA.files[0].description
-    for key in ("strategy", "compress_threshold", "keep_max_turn",
-                "enable_history_turns", "compress_instruction"):
+    for key in ("strategy", "compress_threshold", "compress_instruction"):
         assert f"`{key}`" in desc, key
-    assert "max_history" not in desc  # frozen key must not tempt the proposer
+    for hidden in ("keep_max_turn", "enable_history_turns", "max_history"):
+        assert hidden not in desc  # out-of-scope keys must be invisible
     assert "slide_window" in desc  # both strategy values explained
 
 
@@ -347,23 +345,23 @@ def test_evaluator_read_evaluation(tmp_path):
     path = tmp_path / "evaluation.json"
     path.write_text(json.dumps(evaluation))
 
-    # Cost is absolute (the script's archived cost_score/weighted_score are
-    # ignored): 125 tokens of a 250 budget -> penalty = 0.5*0.5 = 0.25,
-    # score = 0.75. The baseline map only feeds the cost_ratio METRIC.
+    # Cost scored here (the script's archived cost_score/weighted_score are
+    # ignored): ¥0.00125 against the ¥0.0025 fallback anchor with the 3x
+    # over-line => penalty = 0.5*0.5/3 = 1/12, score = 1 - 1/12.
     evaluator = ContextOptEvaluator(
         agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
-        cases="/tmp/cases",
+        cases="/tmp/cases", cost_baseline_mode="relative",
         token_budget=250,
         cost_weight=0.5,
     )
     result = evaluator._read_evaluation(str(path), "c1")
     assert result.data_id == "c1"
     assert result.metric_name == "ctxopt_weighted"
-    assert result.score == pytest.approx(0.75)
+    assert result.score == pytest.approx(1 - 1/12)
     assert result.reason.startswith("mcq_letter_match: pred=D golden=D; accurate, ")
-    assert "in 125 x¥10 + cache_hit 0 x¥1 + out 0 x¥50 (per 1M), x0.50 of budget, penalty=0.250" in result.reason
+    assert "in 125 x¥10 + cache_hit 0 x¥1 + out 0 x¥50 (per 1M), cache_hit_ratio=0%, x0.50 of ¥0.0025 baseline, penalty=0.083" in result.reason
     assert result.metrics["eval.accuracy"] == 1
-    assert result.metrics["eval.cost_penalty"] == pytest.approx(0.25)
+    assert result.metrics["eval.cost_penalty"] == pytest.approx(1/12)
     assert result.metrics["eval.compact_calls"] == 1.0
 
 
@@ -376,23 +374,25 @@ def test_evaluator_savings_below_baseline_score_higher(tmp_path):
     path = tmp_path / "evaluation.json"
     path.write_text(json.dumps(evaluation))
 
-    # A quarter of a 100-token budget: penalty = 0.5*0.25 = 0.125,
-    # score = 0.875 — strictly better than spending the full budget
-    # (ratio 1 -> 0.5).
+    # Through-zero linear: spend ¥0.00025 against anchor ¥0.001
+    # (fallback: 100 tokens x input price), over-line = 3x anchor.
+    # penalty = 0.5 * 0.00025/0.003 = 0.5/12; score = 1 - 1/24.
     evaluator = ContextOptEvaluator(
         agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
-        cases="/tmp/cases",
+        cases="/tmp/cases", cost_baseline_mode="relative",
         token_budget=100,
         cost_weight=0.5,
     )
     result = evaluator._read_evaluation(str(path), "c1")
-    assert result.score == pytest.approx(0.875)
-    assert result.metrics["eval.cost_penalty"] == pytest.approx(0.125)
-    assert "in 25 x¥10 + cache_hit 0 x¥1 + out 0 x¥50 (per 1M), x0.25 of budget, penalty=0.125" in result.reason
+    assert result.score == pytest.approx(1 - 0.5 / 12)
+    assert result.metrics["eval.cost_penalty"] == pytest.approx(0.5 / 12)
+    assert "penalty=0.042" in result.reason
 
 
 def test_evaluator_overspend_scoring_and_reason(tmp_path):
-    for spend, expected_score, expected_penalty in [(250, 0.125, 0.875), (300, 0.0, 1.0)]:
+    # over-line = 3x the ¥0.001 fallback anchor: 300 tokens AT the line
+    # zeros out (value >= line), 250 stays linear.
+    for spend, expected_score, expected_penalty in [(250, 1 - 5/12, 5/12), (300, 0.0, 1.0)]:
         evaluation = {
             "status": "ok", "case_id": "cX", "case_kind": "mcq",
             "accuracy": 1, "total_tokens": spend,
@@ -403,7 +403,7 @@ def test_evaluator_overspend_scoring_and_reason(tmp_path):
 
         evaluator = ContextOptEvaluator(
             agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
-            cases="/tmp/cases",
+            cases="/tmp/cases", cost_baseline_mode="relative",
             token_budget=100,
             cost_weight=0.5,
         )
@@ -412,10 +412,10 @@ def test_evaluator_overspend_scoring_and_reason(tmp_path):
         assert result.metrics["eval.cost_penalty"] == pytest.approx(expected_penalty)
         if expected_score == 0.0:
             # The reason must state that an accurate answer was wiped out by
-            # the overspend limit (default over_budget_ratio = 3.0), not leave
-            # the zero score mysterious.
+            # the cost over-line (default over_ratio = 3.0), not leave the
+            # zero score mysterious.
             assert "accurate" in result.reason
-            assert "overspend limit hit (>=x3 budget) -> score 0" in result.reason
+            assert "cost over-line hit (>=x3 baseline) -> score 0" in result.reason
 
 
 def test_evaluator_prices_discriminate_token_streams(tmp_path):
@@ -431,18 +431,20 @@ def test_evaluator_prices_discriminate_token_streams(tmp_path):
         }))
         evaluator = ContextOptEvaluator(
             agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
-            cases="/tmp/cases", token_budget=250,
+            cases="/tmp/cases", cost_baseline_mode="relative", token_budget=250,
         )
         return evaluator._read_evaluation(str(path), "c1")
 
-    cache_heavy = score_for(25, 1000, 0)
-    # cost = (25*10 + 1000*1 + 0*50)/1M = ¥0.00125, budget anchor ¥0.0025
-    # -> ratio 0.5 -> penalty 0.25.
-    assert cache_heavy.metrics["eval.cost_yuan"] == pytest.approx((25 * 10 + 1000 * 1) / 1e6)
-    assert cache_heavy.score == pytest.approx(0.75)
+    # input_tokens is INCLUSIVE of cache (part-of-whole): 25 fresh + 975 cached.
+    cache_heavy = score_for(1000, 975, 0)
+    # cost = (25*10 + 975*1)/1M = ¥0.001225; fallback anchor ¥0.0025,
+    # over-line = ¥0.0075 -> penalty = 0.5*0.001225/0.0075.
+    assert cache_heavy.metrics["eval.cost_yuan"] == pytest.approx((25 * 10 + 975 * 1) / 1e6)
+    assert cache_heavy.score == pytest.approx(1 - 0.5 * 0.001225 / 0.0075)
 
     output_heavy = score_for(0, 0, 250)
-    # cost = 250*50/1M = ¥0.0125 = 5x the ¥0.0025 anchor -> >= 3x -> score 0.
+    # cost = 250*50/1M = ¥0.0125 = 5x the_anchor, beyond the 3x over-line
+    # -> score 0.
     assert output_heavy.metrics["eval.cost_yuan"] == pytest.approx(250 * 50 / 1e6)
     assert output_heavy.score == 0.0
 
@@ -450,7 +452,7 @@ def test_evaluator_prices_discriminate_token_streams(tmp_path):
 def test_evaluator_read_evaluation_missing_file(tmp_path):
     evaluator = ContextOptEvaluator(
         agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
-        cases="/tmp/cases",
+        cases="/tmp/cases", cost_baseline_mode="relative",
     )
     result = evaluator._read_evaluation(str(tmp_path / "nope.json"), "c1")
     assert result.score == 0.0
@@ -470,23 +472,46 @@ def test_system_run_batch_requires_tmp_dir():
         asyncio.run(system.run_batch(meta, []))
 
 
-def test_cost_penalty_piecewise_shape():
-    """Zero spend -> 0; budget parity -> cost_weight; linear in both
-    zones; saturates at 1.0 once the overspend limit is reached."""
+def test_cost_in_yuan_bills_cache_at_cache_rate_only():
+    """The real bill: provider input_tokens INCLUDE cached tokens
+    (part-of-whole in normalize_usage), so the cached portion must be
+    billed once at the cache rate and only the remainder at the fresh
+    rate. Regression guard against double-charging (P_in + P_cache per
+    cached token), which erased the 'cache reuse is cheap' signal the
+    compaction axis depends on."""
     evaluator = ContextOptEvaluator(
         agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
-        cases="/tmp/cases",
-        cost_weight=0.5,
-        over_budget_ratio=2.0,  # pinned: tests the shape, not the default
+        cases="/tmp/cases", cost_baseline_mode="relative",
     )
-    assert evaluator.cost_penalty(0.0) == 0.0
-    assert evaluator.cost_penalty(0.5) == pytest.approx(0.25)   # savings zone
-    assert evaluator.cost_penalty(1.0) == pytest.approx(0.5)     # at budget
-    assert evaluator.cost_penalty(1.5) == pytest.approx(0.75)   # overspend zone
-    assert evaluator.cost_penalty(2.0) == pytest.approx(1.0)     # limit reached
-    assert evaluator.cost_penalty(5.0) == 1.0                    # saturated
+    # Real record shape from the 12-01 official splits: input=147,270
+    # (inclusive), cached=130,688 (89% cache hit), output=26.
+    cost = evaluator.cost_in_yuan(147_270, 26, 130_688)
+    expected = ((147_270 - 130_688) * 10 + 130_688 * 1 + 26 * 50) / 1_000_000
+    assert cost == pytest.approx(expected)  # ¥0.298, not the old ¥1.60
+    # all-fresh input has no cache discount
+    assert evaluator.cost_in_yuan(1_000_000, 0, 0) == pytest.approx(10.0)
+    # all-cached input pays only the cache rate
+    assert evaluator.cost_in_yuan(1_000_000, 0, 1_000_000) == pytest.approx(1.0)
+
+
+def test_cost_penalty_through_zero_shape():
+    """Linear FROM ZERO against the case baseline; saturates to 1.0 at
+    over_ratio x baseline (the hard over-line). Baseline parity costs
+    weight/over_ratio, not weight — every yuan saved is equal credit."""
+    evaluator = ContextOptEvaluator(
+        agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
+        cases="/tmp/cases", cost_baseline_mode="relative",
+        cost_weight=0.5,
+        over_ratio=2.0,  # pinned: tests the shape, not the default
+    )
+    B = 10.0
+    assert evaluator.cost_penalty(0.0, B) == 0.0
+    assert evaluator.cost_penalty(B, B) == pytest.approx(0.5 / 2)      # parity pays weight/over_ratio
+    assert evaluator.cost_penalty(1.5 * B, B) == pytest.approx(0.5 * 1.5 / 2)
+    assert evaluator.cost_penalty(2.0 * B, B) == 1.0                    # over-line reached -> 0 score
+    assert evaluator.cost_penalty(5.0 * B, B) == 1.0                   # saturated
     # Monotonic non-decreasing over the whole range (score is 1 - p).
-    values = [evaluator.cost_penalty(r / 20) for r in range(0, 101)]
+    values = [evaluator.cost_penalty(r / 20 * B, B) for r in range(0, 41)]
     assert all(a <= b for a, b in zip(values, values[1:]))
     # Score bounds: accuracy keeps the final score in [0, 1].
     assert all(0.0 <= 1 - v <= 1.0 for v in values)
@@ -505,6 +530,32 @@ def test_generate_batch_cmd_shape():
     case_ids = [v for k, v in zip(cmd, cmd[1:]) if k == "--case-id"]
     assert case_ids == ["c1", "c2", "c3"]
     assert cmd[cmd.index("--metadata-endpoint") + 1] == "http://127.0.0.1:18958"
+
+
+def test_case_hard_timeout_single_sourced():
+    """No hardcoded 1800 in the rollout layer: the watchdog is OFF unless
+    the caller threads the scorer's time_zero_seconds through, and when set
+    it lands on the generate.py command line for BOTH batch and single-case
+    builders (the runtime kill line must equal the scoring zero line)."""
+    base = dict(
+        agentbase_python="py", scripts_dir="/s", version="ws_draft_1",
+        artifact_dir="/a", workspace="/w", metadata_stub_port=18958,
+        request_timeout=600,
+    )
+    # default: disabled — the harness imposes no scoring policy on its own
+    for build in (ContextOptSystem._build_generate_cmd,
+                  ContextOptSystem._build_generate_batch_cmd):
+        kwargs = dict(base)
+        if build is ContextOptSystem._build_generate_batch_cmd:
+            kwargs.update(case_ids=["c1"], concurrency=1)
+        else:
+            kwargs.update(case_id="c1")
+        assert "--case-hard-timeout" not in build(**kwargs)
+    # threaded through: both builders stamp the same value on the cmdline
+    single = ContextOptSystem._build_generate_cmd(case_hard_timeout=1800, **base, case_id="c1")
+    batch = ContextOptSystem._build_generate_batch_cmd(case_hard_timeout=1800, **base, case_ids=["c1"], concurrency=1)
+    for cmd in (single, batch):
+        assert cmd[cmd.index("--case-hard-timeout") + 1] == "1800"
 
 
 def test_read_batch_statuses(tmp_path):
@@ -529,7 +580,7 @@ def test_read_batch_statuses(tmp_path):
     assert mod.ContextOptSystem._read_batch_statuses(str(good)) is None
 
 
-def test_concurrent_run_batches_run_in_parallel(tmp_path):
+def test_concurrent_run_batches_run_in_parallel(tmp_path, monkeypatch):
     """Parallel candidate rollouts: each run_batch derives its own version and
     registers its own manifest before generating — two candidates in flight
     never wait on each other and never share a version (a shared version is
@@ -543,6 +594,8 @@ def test_concurrent_run_batches_run_in_parallel(tmp_path):
         # A temp registration dir keeps the test off the shared deployment dir.
         system = ContextOptSystem(concurrency=1, stub_candidates_dir=str(tmp_path / "cand"))
         system._stub_started = True  # resident stub assumed; not spawned here
+        import antomnievo.system.ctxopt.ctxopt_system as _m
+        monkeypatch.setattr(_m, "artifact_instruction_violation", lambda d: None)
         in_flight: list[str] = []
         overlaps: set[tuple[str, str]] = set()
         registered: list[tuple[str, str, str]] = []
@@ -627,7 +680,7 @@ def test_ctxopt_smoke_env_overrides(monkeypatch):
     assert "generate_concurrency" not in smoked["ctxopt"]
 
 
-def test_total_concurrency_pool_caps_stacked_batches(tmp_path):
+def test_total_concurrency_pool_caps_stacked_batches(tmp_path, monkeypatch):
     """The shared ConcurrencyPool is the WHOLE-instance workload cap: two
     candidate batches whose combined --concurrency would exceed
     MAX_TOTAL_CONCURRENCY must serialize on pool slots, never stack on the
@@ -647,6 +700,8 @@ def test_total_concurrency_pool_caps_stacked_batches(tmp_path):
             stub_candidates_dir=str(tmp_path / f"cand-{max_total}"),
         )
         system._stub_started = True
+        import antomnievo.system.ctxopt.ctxopt_system as _m
+        monkeypatch.setattr(_m, "artifact_instruction_violation", lambda d: None)
         in_flight: list[str] = []
         overlaps: set[tuple[str, str]] = set()
         reserved: list[int] = []
@@ -685,3 +740,127 @@ def test_total_concurrency_pool_caps_stacked_batches(tmp_path):
     ContextOptSystem._pool = None
     ContextOptSystem._pool_lock = asyncio.Lock()
     ContextOptSystem.set_max_total_concurrency(20)
+
+
+def test_time_penalty_absolute_guard():
+    """Time term = ABSOLUTE guard, no baseline/metadata: free below 900s
+    (normal-policy spread 12-615s fits with headroom), then linear to a
+    zero score at 1800s. Pathological slowpokes (measured p90=2122s,
+    max=3079s) pay; no noise coupling whatsoever."""
+    from antomnievo.evaluator.ctxopt.ctxopt_evaluator import ContextOptEvaluator
+
+    ev = ContextOptEvaluator()
+    # Dead zone: everything a normal policy does is invisible.
+    for t in (0, 12, 66, 215, 543, 615, 899, 900):
+        assert ev.time_penalty(t) == 0.0
+    # Ramp: just past 900s pays time_weight, linear to 1.0 at 1800s.
+    assert ev.time_penalty(901) > 0.0
+    mid = ev.time_penalty(1350)
+    assert mid == ev.time_weight + (1 - ev.time_weight) * 0.5
+    assert ev.time_penalty(1500) > mid
+    assert ev.time_penalty(1800) == 1.0
+    assert ev.time_penalty(3079) == 1.0
+    assert ev.time_penalty(1e9) == 1.0
+    # weight=0 disables the axis cleanly
+    ev0 = ContextOptEvaluator(time_weight=0.0)
+    assert ev0.time_penalty(1e9) == 0.0
+
+
+def test_baseline_elapsed_table(tmp_path):
+    """The anchor is per-case from the split metadata, complexity-invariant
+    by construction; unknown cases / no splits fall back to None."""
+    import json as _json
+    from antomnievo.evaluator.ctxopt.ctxopt_evaluator import ContextOptEvaluator
+
+    d = tmp_path / "splits"; d.mkdir()
+    (d / "train.json").write_text(_json.dumps([
+        {"case_id": "c1", "elapsed_seconds": 100.0},
+        {"case_id": "c2", "elapsed_seconds": 300.0},
+    ]))
+    (d / "test.json").write_text(_json.dumps([{"case_id": "c3", "elapsed_seconds": 50.0}]))
+    ev = ContextOptEvaluator(splits_dir=str(d))
+    assert ev.baseline_elapsed("c1") == 100.0
+    assert ev.baseline_elapsed("c3") == 50.0            # union across splits
+    assert ev.baseline_elapsed("missing") is None
+    ev2 = ContextOptEvaluator(splits_dir=str(tmp_path / "nowhere"))
+    assert ev2.baseline_elapsed("c1") is None            # graceful when splits missing
+
+
+def test_artifact_instruction_violation(tmp_path):
+    """Preflight mirrors agentbase's hard 4KB inline-instruction cap
+    (MAX_INLINE_INSTRUCTION_BYTES). A reflection-bloated instruction is
+    rejected BEFORE any rollout work — with a reason the proposer will
+    read in the generate_failure span — instead of dying as a black-box
+    batch crash plus 10 serial reruns."""
+    from antomnievo.system.ctxopt.ctxopt_system import artifact_instruction_violation
+
+    # 基线产物通过
+    assert artifact_instruction_violation("tasks/ctxopt-base") is None
+    # 刚好压线: 4096 字节 = 合法
+    ok = tmp_path / "ok"; ok.mkdir()
+    (ok / "policy.json").write_text(json.dumps(
+        {"compress_instruction": "x" * 4092}))
+    assert artifact_instruction_violation(str(ok)) is None  # 4092 ascii bytes + json 框架内联后仍<cap
+    # 8K 时代: 5000 字节(昨天被 4K 线误杀的量级)现在合法
+    five_k = tmp_path / "five_k"; five_k.mkdir()
+    (five_k / "policy.json").write_text(json.dumps(
+        {"compress_instruction": "y" * 5000}))
+    assert artifact_instruction_violation(str(five_k)) is None
+    # 超线(>8K): 拒 + 死因信息带字节数与修复建议
+    bad = tmp_path / "bad"; bad.mkdir()
+    (bad / "policy.json").write_text(json.dumps(
+        {"compress_instruction": "y" * 9000}))
+    v = artifact_instruction_violation(str(bad))
+    assert v is not None
+    reason, detail = v
+    assert reason == "invalid_instruction"
+    assert "5000 bytes" in detail or "exceeding" in detail
+    # 损坏的 policy.json 同样给出可读死因
+    ugly = tmp_path / "ugly"; ugly.mkdir()
+    (ugly / "policy.json").write_text("not json{")
+    v2 = artifact_instruction_violation(str(ugly))
+    assert v2 is not None and v2[0] == "invalid_policy_json"
+    # 冻结键:keep_max_turn / enable_history_turns 出现且取值与冻结值不同 → 拒
+    frozen_bad = tmp_path / "frozen_bad"; frozen_bad.mkdir()
+    (frozen_bad / "policy.json").write_text(json.dumps(
+        {"compress_instruction": "ok", "keep_max_turn": 3}))
+    vf = artifact_instruction_violation(str(frozen_bad))
+    assert vf is not None and vf[0] == "frozen_key_mutation" and "keep_max_turn" in vf[1]
+    hist_bad = tmp_path / "hist_bad"; hist_bad.mkdir()
+    (hist_bad / "policy.json").write_text(json.dumps(
+        {"compress_instruction": "ok", "keep_max_turn": 1, "enable_history_turns": False}))
+    vh = artifact_instruction_violation(str(hist_bad))
+    assert vh is not None and vh[0] == "frozen_key_mutation" and "enable_history_turns" in vh[1]
+    # 冻结键取正确值 / 完全省略 → 放行
+    frozen_ok = tmp_path / "frozen_ok"; frozen_ok.mkdir()
+    (frozen_ok / "policy.json").write_text(json.dumps(
+        {"compress_instruction": "ok", "keep_max_turn": 1, "enable_history_turns": True}))
+    assert artifact_instruction_violation(str(frozen_ok)) is None
+
+
+def test_evaluator_case_timeout_scores_zero_with_reason(tmp_path):
+    """A case killed by generate.py's hard watchdog (1800s default,
+    mirroring time_zero_seconds) lands as a complete zero-score record
+    with an explicit timeout reason — distinguishable from a wrong
+    answer and from a vanished rollout."""
+    import pathlib
+    eval_dir = tmp_path / "lb2-x"
+    eval_dir.mkdir()
+    (eval_dir / "evaluation.json").write_text(json.dumps({
+        "status": "ok", "case_id": "lb2-x", "case_kind": "mcq",
+        "accuracy": 0, "reason": "mcq_invalid_output: empty",
+    }))
+    (eval_dir / "rollout.json").write_text(json.dumps({
+        "case_id": "lb2-x", "content": "", "elapsed_seconds": 1802.4,
+        "errors": ["case_timeout_1800s"],
+    }))
+    ev = ContextOptEvaluator(
+        agentbase_python="p", scripts_dir="/tmp", agentbase_root="/tmp",
+        cases="/tmp/c", splits_dir=str(tmp_path / "no-splits"),
+    )
+    result = ev._read_evaluation(str(eval_dir / "evaluation.json"), "lb2-x")
+    assert result.score == 0.0
+    assert "case_timeout_1800s" in result.reason
+    assert "watchdog" in result.reason
+    assert result.metrics["eval.case_timeout"] == 1.0
+    assert result.metrics["eval.elapsed_seconds"] == 1802.4

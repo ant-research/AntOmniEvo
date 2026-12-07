@@ -466,12 +466,15 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
         ranges: dict[str, tuple[float, float]] = {}
         for spec in self._grid_specs:
             observed = [row[spec.name] for row in values.values() if spec.name in row]
-            # Expand first (resolve_range is expand-only), then converge the
-            # cache toward the observed population so dead outliers stop
-            # pinning the bounds. Order matters: shrinking before resolve_range
-            # would be clobbered by its single-value artificial-span rule.
-            ranges[spec.name] = resolve_range(spec, observed, self._range_cache)
+            # Converge the cached bounds toward the observed population first,
+            # then expand for new extremes. The bounds used for THIS call's cell
+            # assignment must already reflect every candidate being judged —
+            # including an arriving candidate that is itself the new extreme —
+            # otherwise the first carrier of a new extreme is binned against the
+            # previous call's stale bounds and may be eliminated from the very
+            # niche it introduces.
             self._shrink_ranges_toward(spec, observed)
+            ranges[spec.name] = resolve_range(spec, observed, self._range_cache)
         return ranges
 
     def _cells(

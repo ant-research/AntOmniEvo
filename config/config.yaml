@@ -9,7 +9,35 @@ ctxopt:
   compact_smoke: false     # 全量不过滤（train 182 / val 66 全进）；冒烟跑用 CTXOPT_SMOKE=1（见 antomnievo/common/config/ctxopt_overrides.py）
   generate_concurrency: 20 # 单候选批内并发请求数；全局上限由 ContextOptSystem.MAX_TOTAL_CONCURRENCY=20 约束（root cause 已修：Connection:close 每轮新连接，20 并发实证 0/58 失败）
   eval_workers: 20
-  train_limit: 182        # train 全量
-  batch_size: 5         # 每个候选跑完整 train 集（一次槽位占用即全量扫）
-  val_limit: 66           # val 全量
+  train_limit: 168        # train 全量（15:30 切分 168；test.json 55 题为最终 holdout，优化器不触碰）
+  batch_size: 10        # train 批大小：5-case 批一题定乾坤噪声太大，10-case 让链裁决有统计意义
+  val_limit: 57           # val 全量（15:30 切分 57 题）
   max_elapsed_seconds: 72000   # 20h
+  # ── time 守门的唯一源头（两处消费，禁止各自 hard code）──
+  # 1) ContextOptEvaluator.time_start_seconds / time_zero_seconds：绝对守门
+  #    （<=900s 零惩罚；>=1800s 分数归零）
+  # 2) ContextOptSystem.case_hard_timeout：generate.py 单 case 看门狗，
+  #    运行层与判分层同一条 1800 归零线——超时杀进程 = 分数 0，reason 明示
+  time_start_seconds: 900
+  time_zero_seconds: 1800
+  # ── 成本口径（cost_baseline_mode）──
+  # absolute: 每题统一一根绝对线（cost_over_line_yuan）——到线归零、线下线性递减，
+  #           不随官方 run 的行为漂移。重 case 与轻 case 同一条预算。
+  # relative: 每题各自以官方部署运行重定价为锚(3x 锚线归零)——难度不变，
+  #           但锚内嵌官方策略行为，对偏离官方行为的压缩模式有隐性惩罚。
+  cost_baseline_mode: relative
+  cost_over_line_yuan: 30.0    # absolute 模式备用：归零线 ¥30；切 absolute 时生效
+  # ── MAP-Elites 特征面（可选；缺省 = 内置默认面）──
+  # 每项支持 FeatureSpec 全部字段（bins/scale/grid/higher_is_better）。
+  # value_range 决定区间模式：
+  #   填 [low, high]  → 固定区间，bin 边界人为划定，不随 population 漂移
+  #   不填/None       → 自适应区间，跟踪在世 candidate 的 min/max（见 map_elites._resolve_ranges）
+  # features:
+  #   - name: eval.cost_yuan
+  #     bins: 4
+  #     scale: linear
+  #     higher_is_better: false
+  #     # value_range: [2.0, 6.0]   # 取消注释即锁定固定区间
+  #   - name: eval.accuracy
+  #     grid: false                # 不占 cell 轴，仅参与 Pareto 比较
+  #     higher_is_better: true

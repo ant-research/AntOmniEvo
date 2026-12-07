@@ -107,6 +107,70 @@ def rollout_workspace(tmp_dir: str) -> str:
     return os.path.join(tmp_dir, "generate")
 
 
+# Mirrors agentbase's MAX_INLINE_INSTRUCTION_BYTES (8 * 1024) —
+# evaluation/athomnievo_context/_policy.py hard-rejects an inline
+# compress_instruction past this size with QualificationError("invalid_instruction").
+# Raised 4K -> 8K (2026-12-05): reflection loops produce long structured
+# instructions; 4K rejected a 4942-byte mutation whose content was sound.
+_MAX_INLINE_INSTRUCTION_BYTES = 8 * 1024
+
+# Out-of-scope keys for this study's search space: the optimizer explores
+# {strategy, compress_threshold, compress_instruction} only. Proposals that
+# mutate these keys are rejected pre-rollout with a generate_failure span.
+_FROZEN_POLICY_KEYS: dict[str, object] = {
+    "keep_max_turn": 1,
+    "enable_history_turns": True,
+}
+
+
+def artifact_instruction_violation(artifact_dir: str) -> tuple[str, str] | None:
+    """Preflight the ONE generate.py kill-switch we have seen in production:
+    an inline compress_instruction whose byte length blows the 4KB cap.
+
+    Also enforces the study's FROZEN keys: the search space is
+    {strategy, compress_threshold, compress_instruction}; a proposal that
+    mutates keep_max_turn / enable_history_turns is out of scope and must
+    die here (scored 0 with a generate_failure span) rather than silently
+    exploring a dimension the study excluded.
+
+    Returns (reason, detail) to be surfaced in a generate_failure span, or
+    None when the artifact passes. Mirrors load_artifact byte-exactly so
+    preflight and rollout can never disagree.
+    """
+    policy_path = os.path.join(artifact_dir, "policy.json")
+    try:
+        with open(policy_path, encoding="utf-8") as f:
+            policy = json.load(f)
+    except (OSError, ValueError) as exc:
+        return ("invalid_policy_json", f"policy.json unreadable: {exc}")
+    for frozen_key, frozen_value in _FROZEN_POLICY_KEYS.items():
+        # Absent key = agentbase runtime default, equal to the frozen value's
+        # observable behavior in this dataset — tolerated. Only a key that is
+        # PRESENT with a different value is an out-of-scope mutation.
+        if frozen_key in policy and policy[frozen_key] != frozen_value:
+            return (
+                "frozen_key_mutation",
+                f"{frozen_key} is FROZEN at {frozen_value!r} for this study "
+                f"(proposed {policy[frozen_key]!r}); only strategy, "
+                f"compress_threshold and compress_instruction are tunable. "
+                f"Revert the frozen key.",
+            )
+    instruction = policy.get("compress_instruction")
+    if isinstance(instruction, str):
+        size = len(instruction.encode("utf-8"))
+        if size > _MAX_INLINE_INSTRUCTION_BYTES:
+            return (
+                "invalid_instruction",
+                f"compress_instruction is {size} bytes, exceeding the "
+                f"{_MAX_INLINE_INSTRUCTION_BYTES}-byte inline cap "
+                f"(agentbase MAX_INLINE_INSTRUCTION_BYTES); generate.py "
+                f"load_artifact would reject this artifact before any case "
+                f"runs. Shorten the instruction or move it to an "
+                f"instruction_file.",
+            )
+    return None
+
+
 def _register_candidate(candidates_dir: str, version: str, artifact_dir: str) -> None:
     """Point <version> at the candidate's artifact dir for the resident stub.
 
@@ -163,6 +227,12 @@ class ContextOptSystem(System):
 
     MAX_TOTAL_CONCURRENCY: int = 20  # root-caused & fixed: Connection:close per turn removes the server's
                                      # mid-request keep-alive teardown (0/58 failures at 20 vs 15-44% before)
+    # A case that spent at least this much wall time and still ended
+    # sse_execution_failed is treated as a server execution-cap kill:
+    # rerunning it re-spends the same wall time for the same 0 score, so the
+    # rerun pass skips it and lets the missing-rollout path score it 0.
+    # Shorter-lived failures are infra blips and remain retriable.
+    _RERUN_TIMEOUT_FLOOR_SECONDS: float = 300.0
     _pool: ConcurrencyPool | None = None
     _pool_lock = asyncio.Lock()
 
@@ -193,6 +263,7 @@ class ContextOptSystem(System):
         snapshot: str = _DEFAULT_SNAPSHOT,
         stub_candidates_dir: str = _DEFAULT_STUB_CANDIDATES_DIR,
         metadata_stub_port: int = _DEFAULT_METADATA_STUB_PORT,
+        case_hard_timeout: int = 0,
     ):
         """Platform identity (api key file, agent code, SSE user, event log,
         cases dataset) is NOT parameterized here — generate.py and
@@ -228,6 +299,12 @@ class ContextOptSystem(System):
         # system is the ONLY writer (atomic manifest per candidate).
         self.stub_candidates_dir = stub_candidates_dir
         self.metadata_stub_port = metadata_stub_port
+        # Per-case wall-clock watchdog passed to generate.py
+        # (--case-hard-timeout). 0 = disabled; example entry points thread
+        # the SCORER's time_zero_seconds here so the runtime kill line and
+        # the scoring zero line can never drift apart. No hardcoded default
+        # on purpose.
+        self.case_hard_timeout = case_hard_timeout
         self._stub_started = False
 
     def system_description(self) -> str:
@@ -289,16 +366,17 @@ class ContextOptSystem(System):
         # never drain would wedge the stub once the OS pipe buffer (64KB)
         # fills — hours into a full run, every handler thread blocks inside
         # print() and the endpoint stops answering. Send it to a real log
-        # file instead (kept open for the stub's lifetime).
+        # file instead. The child holds its own duplicate of the descriptor
+        # after exec, so the parent's copy may close as soon as spawn returns.
         stub_log_path = os.path.join(self.agentbase_root, "logs", "agentbase", "metadata-stub.log")
         os.makedirs(os.path.dirname(stub_log_path), exist_ok=True)
-        self._stub_log = open(stub_log_path, "ab")
-        self._stub_process = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=self.agentbase_root,
-            stdout=self._stub_log,
-            stderr=asyncio.subprocess.STDOUT,
-        )
+        with open(stub_log_path, "ab") as stub_log:
+            self._stub_process = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=self.agentbase_root,
+                stdout=stub_log,
+                stderr=asyncio.subprocess.STDOUT,
+            )
         # Wait for the HTTP server to accept connections before rollouts fire.
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
@@ -352,20 +430,19 @@ class ContextOptSystem(System):
 
     async def _stop_metadata_stub(self) -> None:
         proc = getattr(self, "_stub_process", None)
-        log = getattr(self, "_stub_log", None)
         try:
             if proc is not None and proc.returncode is None:
                 proc.terminate()
                 with contextlib.suppress(asyncio.TimeoutError, RuntimeError):
                     # Only ONE owner terminates the stub this process spawned;
                     # a reused (probed) stub has _stub_process None and is left
-                    # for its owner / the next run's health probe.
+                    # for its owner / the next run's health probe. Its log
+                    # file needs no cleanup here: the parent's descriptor
+                    # closed at spawn time and the stub's own copy dies with
+                    # the process.
                     await asyncio.wait_for(proc.wait(), 10)
         finally:
             self._stub_process = None
-            if log is not None:
-                log.close()
-                self._stub_log = None
 
     @staticmethod
     def _build_generate_cmd(
@@ -378,6 +455,7 @@ class ContextOptSystem(System):
         workspace: str,
         metadata_stub_port: int,
         request_timeout: int,
+        case_hard_timeout: int = 0,
     ) -> list[str]:
         """One subprocess per case. generate.py keeps single-case semantics
         (workspace == the case workspace), so giving each case its own
@@ -385,7 +463,7 @@ class ContextOptSystem(System):
         that _read_case_result reads and evaluate.py globs — regardless of
         batch size. Cross-case parallelism comes from running these
         subprocesses concurrently, not from generate.py's internal batching."""
-        return [
+        cmd = [
             agentbase_python,
             os.path.join(scripts_dir, "generate.py"),
             "--version", version,
@@ -395,6 +473,9 @@ class ContextOptSystem(System):
             "--metadata-endpoint", f"http://127.0.0.1:{metadata_stub_port}",
             "--request-timeout", str(request_timeout),
         ]
+        if case_hard_timeout > 0:
+            cmd += ["--case-hard-timeout", str(case_hard_timeout)]
+        return cmd
 
     @staticmethod
     def _build_generate_batch_cmd(
@@ -408,6 +489,7 @@ class ContextOptSystem(System):
         metadata_stub_port: int,
         request_timeout: int,
         concurrency: int,
+        case_hard_timeout: int = 0,
     ) -> list[str]:
         """ONE generate.py subprocess for the whole batch: repeated --case-id
         puts it in batch mode, whose internal asyncio workers pull cases off
@@ -425,6 +507,8 @@ class ContextOptSystem(System):
             "--request-timeout", str(request_timeout),
             "--concurrency", str(max(1, concurrency)),
         ]
+        if case_hard_timeout > 0:
+            cmd += ["--case-hard-timeout", str(case_hard_timeout)]
         for case_id in case_ids:
             cmd += ["--case-id", case_id]
         return cmd
@@ -451,6 +535,8 @@ class ContextOptSystem(System):
             errors = rec.get("errors") or []
             statuses[str(rec["case_id"])] = {
                 "exit": rec.get("exit"),
+                "elapsed_seconds": rec.get("elapsed_seconds"),
+                "errors": [str(e) for e in errors],
                 "stderr_tail": "\n".join(str(e) for e in errors)[:8000] if errors else None,
             }
         return statuses
@@ -471,6 +557,41 @@ class ContextOptSystem(System):
         tmp_dir = kwargs.get("tmp_dir")
         if not tmp_dir:
             raise ValueError("tmp_dir is required for ContextOptSystem.run_batch")
+
+        # Preflight the artifact BEFORE any rollout work: generate.py's
+        # load_artifact rejects over-long inline instructions at startup
+        # (MAX_INLINE_INSTRUCTION_BYTES = 4KB, agentbase _policy.py) — a
+        # reflection loop that bloats its instruction past the cap kills
+        # the whole batch in seconds; without this check the failure mode
+        # is 10 serial reruns of the same dead load plus an eval crash.
+        # Returning the reason as a SPAN puts the cause directly in the
+        # trajectory the proposer analyzes — it sees "invalid_instruction:
+        # 4942 bytes > 4096" instead of a mysterious zero.
+        violation = artifact_instruction_violation(candidate_meta.artifact_dir)
+        if violation:
+            reason, detail = violation
+            results = []
+            for data_inst in data_list:
+                results.append(SystemResult(
+                    trajectory=Trajectory(
+                        root_span_list=[Span(
+                            name="generate_failure",
+                            span_type="span",
+                            input={"case_id": data_inst.id,
+                                   "candidate_id": candidate_meta.candidate_id},
+                            output={"generate_exit": -2,
+                                    "error": reason,
+                                    "detail": detail},
+                        )],
+                        trace_id=data_inst.id,
+                    ),
+                    output=RolloutResult(content=""),
+                ))
+            logger.error(
+                "candidate %s artifact rejected pre-rollout: %s (%s) — %d cases scored 0 with a generate_failure span",
+                candidate_meta.candidate_id, reason, detail, len(data_list),
+            )
+            return results
 
         # Version = config identity: this candidate's synthetic draft version,
         # under which the resident stub serves its patched snapshot. Register
@@ -516,6 +637,7 @@ class ContextOptSystem(System):
                 metadata_stub_port=self.metadata_stub_port,
                 request_timeout=self.request_timeout,
                 concurrency=batch_concurrency,
+                case_hard_timeout=self.case_hard_timeout,
             )
             returncode, _stdout, stderr, _ = await self._run_subprocess(cmd)
             elapsed = time.monotonic() - t0
@@ -533,34 +655,101 @@ class ContextOptSystem(System):
             else:
                 statuses.update(batch_statuses)
 
-        # Serial (re)run for any case the batch did not complete — covers
-        # per-case infra failures AND a crashed batch process. Serial means
-        # no stub/server accept burst, so the earlier failure mode cannot
-        # recur on this pass.
-        to_run = [cid for cid in case_ids if statuses.get(cid, {}).get("exit") != 0]
-        for case_id in to_run:
-            logger.warning("(re)running case %s serially (status=%s)",
-                           case_id, statuses.get(case_id, {}).get("exit"))
-            shutil.rmtree(os.path.join(workspace, case_id), ignore_errors=True)
-            cmd = self._build_generate_cmd(
+        # (Re)run any case the batch did not complete — EXCEPT execution
+        # timeouts. A case that already burned hundreds of seconds and came
+        # back sse_execution_failed hit the server-side per-invoke kill line;
+        # rerunning it re-spends the same wall time for the same 0 score, so
+        # it goes straight to the missing-rollout path (score 0). Short-lived
+        # failures (< floor) are infra blips — those are retried as ONE
+        # batched pass at a REDUCED concurrency: full-serial retries made an
+        # 8-case tail cost 70+ minutes, while a full-concurrency retry would
+        # re-trigger the stub/server accept burst that seriality was
+        # originally guarding against. A cap of 5 keeps the retry fast
+        # without restaging the burst.
+        def _is_execution_timeout(st: dict) -> bool:
+            if st.get("exit") != 2:
+                return False
+            if "sse_execution_failed" not in (st.get("errors") or []):
+                return False
+            elapsed = st.get("elapsed_seconds") or 0.0
+            return elapsed >= self._RERUN_TIMEOUT_FLOOR_SECONDS
+
+        failed = [cid for cid in case_ids if statuses.get(cid, {}).get("exit") != 0]
+        to_run = [cid for cid in failed if not _is_execution_timeout(statuses[cid])]
+        dead_timeouts = [cid for cid in failed if cid not in to_run]
+        if dead_timeouts:
+            logger.warning(
+                "skipping rerun for %d case(s) lost to the server execution cap "
+                "(score 0, no retry): %s",
+                len(dead_timeouts), dead_timeouts,
+            )
+        if to_run:
+            rerun_concurrency = min(len(to_run), 5, max(1, batch_concurrency))
+            logger.warning(
+                "(re)running %d case(s) as one batch (concurrency=%d, statuses=%s)",
+                len(to_run), rerun_concurrency,
+                {cid: statuses.get(cid, {}).get("exit") for cid in to_run},
+            )
+            batch_path = os.path.join(workspace, "batch.json")
+            batch_mtime_before = os.path.getmtime(batch_path) if os.path.exists(batch_path) else None
+            for case_id in to_run:
+                shutil.rmtree(os.path.join(workspace, case_id), ignore_errors=True)
+            cmd = self._build_generate_batch_cmd(
                 agentbase_python=self.agentbase_python,
                 scripts_dir=self.scripts_dir,
                 version=version,
                 artifact_dir=candidate_meta.artifact_dir,
-                case_id=case_id,
-                workspace=os.path.join(workspace, case_id),
+                case_ids=to_run,
+                workspace=workspace,
                 metadata_stub_port=self.metadata_stub_port,
                 request_timeout=self.request_timeout,
+                concurrency=rerun_concurrency,
+                case_hard_timeout=self.case_hard_timeout,
             )
             rc, _out, err, _ = await self._run_subprocess(cmd)
-            statuses[case_id] = {
-                "exit": rc,
-                "stderr_tail": err.decode("utf-8", errors="replace")[-8000:] or None,
-            }
+            stderr_tail = err.decode("utf-8", errors="replace")[-8000:] or None
+            # Freshness gate: trust batch.json only if the rerun actually
+            # (re)wrote it. A rerun that crashes early leaves the FIRST
+            # batch's batch.json on disk, which would otherwise be misread
+            # as the rerun's own results.
+            batch_mtime_after = os.path.getmtime(batch_path) if os.path.exists(batch_path) else None
+            fresh = (
+                batch_mtime_after is not None
+                and (batch_mtime_before is None or batch_mtime_after > batch_mtime_before)
+            )
+            if fresh:
+                rerun_statuses = self._read_batch_statuses(workspace)
+                statuses.update(
+                    {cid: s for cid, s in (rerun_statuses or {}).items() if cid in to_run}
+                )
+                still_failed = [
+                    cid for cid in to_run if statuses.get(cid, {}).get("exit") != 0
+                ]
+                if still_failed:
+                    logger.error(
+                        "(re)run batch finished with %d case(s) still failing (batch exit=%d); "
+                        "stderr_tail: %s", len(still_failed), rc, stderr_tail,
+                    )
+                    for cid in still_failed:
+                        statuses[cid]["stderr_tail"] = (
+                            (statuses[cid].get("stderr_tail") or "") + "\n[rerun stderr]\n" + (stderr_tail or "")
+                        )[:8000]
+            else:
+                # Rerun crashed before writing batch.json — keep the first
+                # batch's statuses (already nonzero) and attach the crash
+                # stderr so the failure is attributable downstream.
+                logger.error(
+                    "(re)run batch crashed before refreshing batch.json (exit %d); "
+                    "stderr: %s", rc, stderr_tail,
+                )
+                for case_id in to_run:
+                    st = statuses.get(case_id) or {"exit": rc}
+                    st["stderr_tail"] = ((st.get("stderr_tail") or "") + "\n[rerun crash]\n" + (stderr_tail or ""))[:8000]
+                    statuses[case_id] = st
         logger.info(
-            "generate.py completed in %.1fs for candidate %s (%d cases, batch_concurrency=%d, serial_reruns=%d)",
+            "generate.py completed in %.1fs for candidate %s (%d cases, batch_concurrency=%d, batch_reruns=%d, timeout_dead=%d)",
             time.monotonic() - t0, candidate_meta.candidate_id, len(data_list),
-            batch_concurrency, len(to_run),
+            batch_concurrency, len(to_run), len(dead_timeouts),
         )
 
         # Assemble SystemResults from the rollout.json files generate.py wrote.
@@ -952,6 +1141,16 @@ class ContextOptSystem(System):
         applied = sum(1 for c in compaction_payloads if c.get("action") == "applied")
         if applied:
             metrics["system.compact_calls"] = float(applied)
+        # Cache economics, surfaced for proposer analysis: input_tokens is
+        # INCLUSIVE of cached tokens, so the hit ratio is cache/input. A
+        # healthy stable-prefix run sits ~90%; collapse implicates
+        # prefix-rewriting events (re-compaction).
+        in_tok = rollout.get("input_tokens") or 0
+        cache_tok = rollout.get("cache_read_input_tokens") or 0
+        if in_tok:
+            metrics["system.input_tokens"] = float(in_tok)
+            metrics["system.cache_read_input_tokens"] = float(cache_tok)
+            metrics["system.cache_hit_ratio"] = cache_tok / in_tok
 
         # Tokens: the fresh rollout's top-level fields (SSE usage stats);
         # usage_repaired only exists after the offline repair_usage.py pass,

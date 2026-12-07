@@ -130,6 +130,40 @@ def default_feature_specs() -> list[FeatureSpec]:
     ]
 
 
+def feature_specs_from_config(
+    entries: list[dict] | None,
+    default: list[FeatureSpec] | None = None,
+) -> list[FeatureSpec]:
+    """Build a FeatureSpec list from config mappings (e.g. ``ctxopt.features``).
+
+    Each entry accepts every FeatureSpec field, so a dimension is fully
+    declarative: bins, scale, grid, higher_is_better, and the range mode —
+
+    - ``value_range: [low, high]``  → FIXED bounds, used verbatim for binning;
+      adaptive tracking is disabled for this dimension.
+    - ``value_range`` absent/None  → ADAPTIVE bounds that track the observed
+      population (expand on new extremes, converge on dead outliers).
+
+    ``entries`` empty/None falls back to ``default``.
+    """
+    if not entries:
+        return list(default or [])
+    specs: list[FeatureSpec] = []
+    for entry in entries:
+        data = dict(entry)
+        if data.get("value_range") is not None:
+            low, high = data["value_range"]
+            low, high = float(low), float(high)
+            if not high > low:
+                raise ValueError(
+                    f"feature {data.get('name')!r}: value_range must be [low, high] "
+                    f"with high > low, got [{low}, {high}]"
+                )
+            data["value_range"] = (low, high)
+        specs.append(FeatureSpec(**data))
+    return specs
+
+
 def _iter_artifact_files(root: str):
     if not os.path.isdir(root):
         return
@@ -252,7 +286,9 @@ def resolve_range(
         cached_low, cached_high = cache[spec.name]
         low, high = min(low, cached_low), max(high, cached_high)
     if high <= low:
-        high = low + max(1.0, abs(low) * 0.1)
+        # Span must be relative to the value's scale; an absolute floor
+        # dwarfs small-scale features and skews every bin toward index 0.
+        high = low + (abs(low) * 0.1 if low else 1e-6)
     cache[spec.name] = (low, high)
     return low, high
 
