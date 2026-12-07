@@ -1,0 +1,35 @@
+antomnievo/evaluator/rag_pipeline/rag_pipeline_evaluator.py
+  s_7451e54a7b8fba::t_8060fc471f23ab 98,102
+  s_7451e54a7b8fba::t_e7c23939864148 151
+antomnievo/example/rag/rag_pipeline.py
+  s_7451e54a7b8fba::t_fb02bdf60a7a7a 127
+  s_7451e54a7b8fba::t_11a4f03773abec 47
+antomnievo/system/rag_pipeline/rag_pipeline_system.py
+  s_7451e54a7b8fba::t_5d0c59526b8882 167
+antomnievo/example/rag_pipeline_20261127_210306/candidates/0b70bab0f66d/artifact/prompt/rewrite.md
+  s_c4fb11acd56c1f::t_1e35c3c6a1b24c 1-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "ca2bc382b3cd20d0922eeee264a66ee6a45828fa",
+  "prompts": {},
+  "sessions": {
+    "s_7451e54a7b8fba": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "f2a9275a-aee3-4f26-a167-07114a40e5b0",
+        "model": "glink/Kimi-K3.1-Pro:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    },
+    "s_c4fb11acd56c1f": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "405c66b8-d5f0-4b8f-8a7d-13a495fdaa30",
+        "model": "glink/Kimi-K3.1-Pro:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
