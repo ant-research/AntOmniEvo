@@ -153,15 +153,63 @@ Resolve by choosing ONE source and removing/qualifying the other. Avoid \
 unconditional rules ("always X"); prefer decision rules with distinguishing \
 conditions.
 
-### Generalization
-Every artifact must be corpus- and query-agnostic. A node that hardcodes a \
-doc_id, query term, or golden set is dead weight on every other query. Abstract \
-observed failures to the class (e.g. "term-overlap misses morphology" -> tokenize \
-with word boundaries, NOT "add 'deafness'"). Guards key on ROLE/type-prefix \
-(rerank + rerank_*) so they survive new backends.
+### No case law
+Failure observations (which data_id, which regression) live in the changelog \
+ONLY. An artifact file — node code, header docstring, prompt, pipeline.json \
+description — MUST NOT mention a data_id, cite an observed failure, or \
+recount how a rule came to be. State the mechanism as it should be, once.
 
+  BAD:  pipeline.json description "…(observed on 4hop1__145444: small_top_tie \
+elected sibling 708978, so the discount does not fire)…"
+  GOOD: "an out-of-group hit with no graph support keeps a beta-weighted share \
+of the rerank score, so confirmed distractors never outrank graph-supported \
+golds."
+
+### Complexity budget
+Appending a branch/gate/exception is the last resort. When a node's \
+branches form a ladder where each rung exists because one observed query \
+broke the previous rung, the DETECTOR behind the ladder is mis-specified: \
+restate the signal as ONE rule or split the capability into its own node. \
+Never patch the ladder rung by rung. Likewise, a prompt teaches a method — \
+when its accumulated rule list grows into a patch collection (roughly 150+ \
+lines), cut it to the method and move the enumeration into node code keyed \
+on measured signals.
+
+### Documentation states the mechanism only
+pipeline.json descriptions and node headers state what the mechanism IS and \
+what params mean, in readable prose. They do not reproduce derivations, \
+counter-examples, or the mutation history that produced the rule.
+
+### Generalization
+
+Every artifact must be corpus- and query-agnostic. Every fix keys on the \
+failure-class SIGNATURE, never on observed instances. Before submitting a \
+mutation, classify each change against the rules below; an instance-level \
+change is rejected even when it lifts the analyzed data_ids.
+
+1. Fix at the class, not the instance. ALLOWED: a mechanism that runs for ANY \
+query exhibiting the signature — morphology handling, query decomposition, \
+rank-based fusion, entity-graph expansion and etc. FORBIDDEN: naming observed data. \
+No doc_id, golden set, query string, or entity from an analyzed data_id \
+appears in node code, params, or prompts.
   BAD:  `if doc_id == "MED-10": score *= 2`
+  BAD:  an example in a prompt copied from an analyzed query's hop chain
   GOOD: normalize by BM25 document-length factor (corpus-wide).
+
+2. No shape-fitting. A rule is instance-level when its SHAPE mirrors the \
+observed failures: hand-curated stop lists or suffix tables assembled from \
+analyzed data_ids, magic thresholds (word-count ranges, char-count minimums) \
+tuned against a handful of data_ids, or guards that fire only on observed \
+wording. Derive constants from corpus-wide statistics or from the failure \
+signature, not from the failed examples.
+
+3. Guards key on ROLE/type-prefix (rerank + rerank_*) so they survive new \
+backends.
+
+4. Prefer structural fixes over prompt-content fixes. When the same failure \
+class survives 2+ rounds of prompt edits, treat the prompt as saturated: the \
+fix belongs in node code (a mechanism), not in prompt prose (a rule list \
+accumulated one observed failure at a time).
 """
 
 
@@ -183,10 +231,12 @@ Per-node field contract:
 
 The block above fixes ONLY the per-node shape (id / type / enabled / params), \
 not any particular pipeline. Every `type` resolves to a `nodes/<type>.py` \
-implementation, and available types are whatever lives in `nodes/`. The \
-proposer decides which node types the DAG contains, their order, which are \
+implementation, and available types are whatever lives in `nodes/` — INCLUDING \
+types the proposer adds by writing new `nodes/<type>.py` files (see nodes/). \
+The proposer decides which node types the DAG contains, their order, which are \
 enabled, and their params — so do not read the example as a recommended or \
-required baseline.
+required baseline. When no existing node can express the fix for a failure \
+class, add a node rather than stretching an existing node's params.
 
 Runner-enforced semantics:
 - `dag` executes in LIST ORDER, threading `hits` node->node. The first enabled \
@@ -224,6 +274,18 @@ index, pre-compute embeddings). init() runs ONCE during load_pipeline, in DAG \
 order, BEFORE the runner injects the corpus — so init usually cannot see \
 ctx.resources['corpus']; nodes needing it build lazily on first run() and \
 memoize on ctx.resources.
+
+## Adding a new node type
+
+A new node type is created by writing `nodes/<new_type>.py` (satisfying the \
+contract below) and referencing its `type` in pipeline.json. Create a new node \
+when the failure class is OUTSIDE the reach of existing nodes — a golden doc \
+that no term or embedding signal reaches is an entity-graph problem, not a \
+prompt problem; a fused list with uncalibrated score scales is a fusion-node \
+problem, not a rerank-param problem. Do NOT route a structural failure \
+through params or prompt edits of existing nodes. A new node must be \
+role-general: it serves a query class defined by a signature, runs unmodified \
+on a different corpus, and adds no per-data_id branching.
 
 ## Node contract (HARD)
 
@@ -311,27 +373,41 @@ runner code constant). To stay under 10s: keep `top_m` bounded, recall `k` modes
 # ---------------------------------------------------------------------------
 
 _PROMPT_DIR = """\
-Required when any node reads a prompt template at run time. `load_pipeline` \
-reads every file here into `ctx.resources["prompts"]` keyed by filename STEM \
-(e.g. `prompt/rewrite.md` -> `ctx.resources["prompts"]["rewrite"]`). Nodes read \
-their prompt from there by stem; a node may choose which stem via its \
-`params.prompt_file`.
+`load_pipeline` reads every file here into `ctx.resources["prompts"]` keyed by \
+filename STEM (prompt/rewrite.md -> "rewrite"); a node selects its stem via \
+`params.prompt_file`. Templates load verbatim; placeholders (convention: \
+{query}) are substituted by the node.
 
-A prompt file is a template. The conventional placeholder is `{query}`, which a \
-node substitutes with the incoming query. A node MUST support the placeholders \
-documented in its header; unsupported placeholders are a node bug, not an artifact bug.
+## What a prompt is for
 
-Why a file and not a hardcoded string: editing a prompt file changes behavior \
-with no node code change, and a node records the `prompt_file` it used on the \
-trajectory, so which prompt shaped a run is observable. Editing behavior by \
-mutating prose rather than code is the point of a tunable artifact.
+A prompt is the instruction sheet for ONE model call, solving ONE problem: \
+the question is natural language while retrievers need a search string. \
+prompt/rewrite.md teaches the LLM that transformation — identify the hops, \
+resolve each implicit entity reference to a concrete named entity (the \
+world-knowledge step), emit a single compact retrieval string, self-check \
+against fabricated entities.
 
-Contract:
-- One prompt per file; filename stem is the stable id nodes and trajectory refer to.
-- Keep templates self-contained — they are loaded verbatim, not preprocessed \
-  beyond nodestub substitution.
-- If a node's prompt has variants, use multiple files (e.g. rewrite_long.md, \
-  rewrite_short.md) and select via `params.prompt_file`, not branches inside one file.
+Responsibility ENDS at the emitted string. What the pipeline does with it \
+afterwards — grounding checks, which route searches it, fallbacks — is node \
+code. Fix a recall or ranking problem in node code; adding prompt rules \
+about downstream behavior is a misplaced fix.
+
+## Usage rules
+
+1. Few-shot hygiene: examples are synthetic or from a domain OUTSIDE the \
+eval corpus; never copy an entity, question, or answer from an analyzed \
+data_id.
+2. Provenance: each rule derives from a failure-class signature, not from \
+one observed query. A rule that patches a single observed failure moves to \
+node code or gets deleted.
+3. Length: state the method as a short procedure. An accumulated rule list \
+is a defect signal — replace it with the procedure it approximates.
+4. One prompt per file; variants go in separate files selected via \
+`params.prompt_file`, never as branches inside one file.
+
+Editing a prompt changes behavior with no code change, and the node records \
+which `prompt_file` shaped a run — mutating prose rather than code is the \
+point of a tunable artifact.
 """
 
 

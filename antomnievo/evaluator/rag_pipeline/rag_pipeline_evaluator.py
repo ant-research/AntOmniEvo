@@ -95,11 +95,11 @@ class RagPipelineEvaluator(Evaluator):
         self, artifact_dir: str, queries_path: str, predictions_path: str,
         output_dir: str, corpus_path: str,
     ) -> list[str]:
-        # --artifact-dir is required by the CLI even though --predictions means the
+        # --spec-dir is required by the CLI even though --predictions means the
         # pipeline is NOT re-run; pass the candidate's artifact_dir for traceability.
         cmd = [
             self.retrieval_test_python, self._evaluate_script,
-            "--artifact-dir", artifact_dir,
+            "--spec-dir", artifact_dir,
             "--queries", queries_path,
             "--predictions", predictions_path,
             "-k", str(self.k),
@@ -148,7 +148,7 @@ class RagPipelineEvaluator(Evaluator):
         Keyword args (supplied by the optimizer):
             eval_output_dir: where evaluate.py writes eval.json + details.jsonl.
             predictions_path: predictions.jsonl from the system run (reused, not re-run).
-            artifact_dir: the candidate's artifact dir (passed to --artifact-dir for traceability).
+            artifact_dir: the candidate's artifact dir (passed to --spec-dir for traceability).
 
         The corpus is split-specific and is NOT fixed at construction — it is
         read at runtime from each data inst's ``corpus_path`` (train queries ->
