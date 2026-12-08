@@ -1,4 +1,5 @@
 from datetime import datetime
+from enum import Enum
 
 from pydantic import BaseModel, Field
 
@@ -7,6 +8,43 @@ from antomnievo.model.system_result import SystemResult
 from antomnievo.model.usage_stats import UsageStats
 
 SCORE_EPS = 1e-8
+
+
+class CandidateDecision(str, Enum):
+    """How an EvolutionAlgorithm wants a proposed candidate to be handled.
+
+    DEFAULT: fall back to the optimizer's standard improvement rule.
+    ACCEPT:  accept without the score-improvement gate (e.g. MAP-Elites novelty).
+    REJECT:  retire immediately, without entering the reflection chain
+             (e.g. a hard cost constraint).
+    """
+
+    DEFAULT = "default"
+    ACCEPT = "accept"
+    REJECT = "reject"
+
+
+class CandidateAcceptanceContext(BaseModel):
+    """Evidence available when deciding whether a proposed candidate is worth validating.
+
+    Everything here is measured on the SAME training batch for parent and child,
+    so the two are directly comparable. Validation-set metrics are not available
+    yet — archive admission is decided later, in ``eliminate()``.
+    """
+
+    parent_id: str = Field(description="Candidate selected for mutation")
+    child_id: str = Field(description="Newly proposed candidate")
+    parent_batch_scores: list[float] = Field(default_factory=list)
+    child_batch_scores: list[float] = Field(default_factory=list)
+    improvement: float = Field(description="sum(child_batch_scores) - sum(parent_batch_scores)")
+    threshold: float = Field(description="min_improvement_per_batch")
+    parent_metrics: dict[str, float] = Field(
+        default_factory=dict, description="Batch-aggregated metrics for the parent (tokens, latency, …)"
+    )
+    child_metrics: dict[str, float] = Field(
+        default_factory=dict, description="Batch-aggregated metrics for the child (tokens, latency, …)"
+    )
+    batch_size: int = Field(default=0, description="Number of data instances in the batch")
 
 class RolloutEvalResult(BaseModel):
     results: list[SystemResult] = Field(default_factory=list, description="System results from rollout")
@@ -56,11 +94,27 @@ class ChainNode(BaseModel):
     evals: dict[str, EvaluationResult] = Field(
         description="Per-data eval results for this node on the current batch. Key=data_id."
     )
+    metrics: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Batch-aggregated metrics for this node (e.g. system.tokens, system.latency). "
+            "Used by evolution algorithms to keep reflection inside the target niche."
+        ),
+    )
 
     @classmethod
-    def from_eval_list(cls, candidate_id: str, eval_list: list[EvaluationResult]) -> "ChainNode":
+    def from_eval_list(
+        cls,
+        candidate_id: str,
+        eval_list: list[EvaluationResult],
+        metrics: dict[str, float] | None = None,
+    ) -> "ChainNode":
         """Convenience constructor accepting a ``list[EvaluationResult]`` (auto-converts to dict)."""
-        return cls(candidate_id=candidate_id, evals={e.data_id: e for e in eval_list})
+        return cls(
+            candidate_id=candidate_id,
+            evals={e.data_id: e for e in eval_list},
+            metrics=metrics or {},
+        )
 
 
 class MaraChain:
@@ -203,6 +257,13 @@ class AcceptedCandidate(BaseModel):
             "Reflection depth of the accepted child: 0 = first attempt, k>0 = accepted from the k-th reflection iteration."
         ),
     )
+    accept_reason: str = Field(
+        default="improvement",
+        description=(
+            "Why this candidate was accepted: 'improvement', 'perfect', 'ea_accept' "
+            "(EvolutionAlgorithm override, e.g. novelty), or 'reflection'."
+        ),
+    )
 
 
 class IterationRecord(BaseModel):
@@ -239,6 +300,7 @@ class IterationRecord(BaseModel):
     current_rollouts: int = Field(default=0, description="Cumulative rollout count (statistics.current_rollouts) at the end of this iteration")
     current_system_runs: int = Field(default=0, description="Cumulative system-run count (statistics.current_system_runs) at the end of this iteration")
     current_best_avg_score: float | None = Field(default=None, description="Current highest avg score across alive candidates (statistics.best_avg_score) at the end of this iteration")
+    accept_reason: str = Field(default="", description="Why the child was accepted (improvement / perfect / ea_accept / reflection); empty when rejected")
 
     @staticmethod
     def from_accepted(acc: AcceptedCandidate, iteration: int, epoch: int, val_avg_score: float | None = None, proposer_duration_seconds: float = 0.0, duration_seconds: float = 0.0, challenge_duration_seconds: float = 0.0, reflection_depth: int = 0, data_indices: list[str] | None = None, dataset_index: int = 0, current_rollouts: int = 0, current_system_runs: int = 0) -> "IterationRecord":
@@ -260,6 +322,7 @@ class IterationRecord(BaseModel):
             dataset_index=dataset_index,
             current_rollouts=current_rollouts,
             current_system_runs=current_system_runs,
+            accept_reason=acc.accept_reason,
         )
 
 

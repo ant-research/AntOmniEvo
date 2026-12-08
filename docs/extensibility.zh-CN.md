@@ -15,7 +15,7 @@ AntOmniEvo 把「通用机器」和「任务相关插件」严格分离:框架�
 | 目标侧 | `DataInst` + loader | 一条评估实例与怎么 load | `BirdTestDataInst` / `MusiqueDataInst` / `AppWorldDataInst` / `TerminalBenchDataInst` |
 | 优化器侧 | `Optimizer` | 进化主循环:select → propose → evaluate → reflect → validate → eliminate,受 budget 约束 | 基类 + 各场景子类 |
 | 优化器侧 | `Proposer` | 读失败运行、改写可调产物的 coding agent | `ClaudeCodeProposer`(驱动 `claude`)、`PiCodingAgentProposer`(驱动 `pi`) |
-| 优化器侧 | `EvolutionAlgorithm` | 选谁变异、淘汰谁 | `ParetoFrontierEvolutionAlgorithm`(micro-pareto:Pareto + top-N) |
+| 优化器侧 | `EvolutionAlgorithm` | 选谁变异、淘汰谁,可放宽 val 接受门槛 | `ParetoFrontierEvolutionAlgorithm`(micro-pareto:Pareto + top-N)、`MapElitesEvolutionAlgorithm`(质量-多样性 niche) |
 | 持久化 | `CandidateStore` | 落盘所有状态(可调产物树、run、analysis、changelog、statistics) | `LocalCandidateStore`(文件系统) |
 
 ## 2. 三个独立扩展维度
@@ -51,7 +51,7 @@ flowchart LR
 | 3 | `DataInst` + loader | 4 个场景参照 | **必写** —— 一条评估实例(`id`/`query`/`golden_answer` + 你的字段)和怎么 load。 |
 | 4 | `Optimizer` | 基类 + 各场景子类 | 通常不用。仅当 `System` 整批跑一个子进程、要透传 `job_name`/`output_dir` 等 kwargs 时重写 `_run_and_evaluate` 钩子(注意:基类入口 `_run_and_evaluate_wrapper` 已负责 rollout/计数,子类重写的是它下面的钩子,不要重写 wrapper 否则会绕过 `max_rollouts`/`max_system_runs` 计数)。 |
 | 5 | `Proposer` | `PiCodingAgentProposer`(`pi`)、`ClaudeCodeProposer`(`claude`) | 通常不用。二选一;只有接别的 coding agent 才继承 `BaseProposer` 实现 `invoke_agent(prompt, cwd)`。 |
-| 6 | `EvolutionAlgorithm` | `ParetoFrontierEvolutionAlgorithm`(micro-pareto) | 通常不用。想换选择/淘汰策略才实现。 |
+| 6 | `EvolutionAlgorithm` | `ParetoFrontierEvolutionAlgorithm`(micro-pareto)、`MapElitesEvolutionAlgorithm`(质量-多样性) | 通常不用。想换选择/淘汰策略才实现;自定义接受门槛可覆写 `accept_candidate`。 |
 | 7 | `CandidateStore` | `LocalCandidateStore`(文件系统) | 通常不用。要分布式/远端存储才实现 ABC。 |
 
 > **`TunableArtifactSchema`**(`antomnievo/model/tunable_artifact_defs/<your>_tunable_artifact_def.py`)**不是 7 个组件之一**,而是 **tunable-artifact 声明**:用 `FolderSchema` / `FileSchema` 声明可调产物目录树与每个文件含义——既是 proposer 知道「能碰哪些文件」的唯一来源,也是「把系统可调部分映射成这个目录」的声明。新任务**必写**(与 `System` / `Evaluator` / `DataInst` 同级),但它是你 lay out 的声明式 schema,不是可插拔组件。

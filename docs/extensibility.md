@@ -15,7 +15,7 @@ Per the paper, AntOmniEvo exposes **seven pluggable components across three role
 | target | `DataInst` + loader | One evaluation instance and how to load it | `BirdTestDataInst` / `MusiqueDataInst` / `AppWorldDataInst` / `TerminalBenchDataInst` |
 | optimizer | `Optimizer` | The evolution loop: select → propose → evaluate → reflect → validate → eliminate, under a budget | base class + per-scenario subclasses |
 | optimizer | `Proposer` | The coding agent that reads failures and rewrites the tunable artifacts | `ClaudeCodeProposer` (drives `claude`), `PiCodingAgentProposer` (drives `pi`) |
-| optimizer | `EvolutionAlgorithm` | Select who mutates, who is eliminated | `ParetoFrontierEvolutionAlgorithm` (micro-pareto: Pareto + top-N) |
+| optimizer | `EvolutionAlgorithm` | Select who mutates, who is eliminated; optionally widen the validation gate | `ParetoFrontierEvolutionAlgorithm` (micro-pareto: Pareto + top-N), `MapElitesEvolutionAlgorithm` (quality-diversity niches) |
 | persistence | `CandidateStore` | Persist all state (tunable-artifact tree, runs, analysis, changelog, statistics) | `LocalCandidateStore` (filesystem) |
 
 ## 2. Three independent extension axes
@@ -51,7 +51,7 @@ The seven pluggable components `Optimizer` assembles — **target side** (`Syste
 | 3 | `DataInst` + loader | 4 scenario references | **Yes** — one evaluation instance (`id`/`query`/`golden_answer` + your fields) and how to load it. |
 | 4 | `Optimizer` | base class + per-scenario subclasses | Usually no — only override the hook `_run_and_evaluate` (under the base `_run_and_evaluate_wrapper`) when your `System` runs a whole batch in one subprocess needing `job_name`/`output_dir` kwargs; **don't** override the wrapper or you bypass `max_rollouts`/`max_system_runs` counting. |
 | 5 | `Proposer` | `PiCodingAgentProposer` (`pi`), `ClaudeCodeProposer` (`claude`) | Usually no — pick one; only subclass `BaseProposer` + implement `invoke_agent(prompt, cwd)` to drive a different coding agent. |
-| 6 | `EvolutionAlgorithm` | `ParetoFrontierEvolutionAlgorithm` (micro-pareto) | Usually no — only to change selection/elimination. |
+| 6 | `EvolutionAlgorithm` | `ParetoFrontierEvolutionAlgorithm` (micro-pareto), `MapElitesEvolutionAlgorithm` (quality-diversity) | Usually no — only to change selection/elimination. Override `accept_candidate` for a custom validation gate. |
 | 7 | `CandidateStore` | `LocalCandidateStore` (filesystem) | Usually no — implement the ABC only for distributed/remote storage. |
 
 > **`TunableArtifactSchema`** (`antomnievo/model/tunable_artifact_defs/<your>_tunable_artifact_def.py`) is **not** one of the seven — it's the **tunable-artifact declaration**: with `FolderSchema` / `FileSchema` you declare the artifact directory tree and what each file is for, which is both the proposer's only source for "which files it may touch" *and* the mapping of your system's tunable artifacts onto that directory. You **must** write it for a new task (same standing as `System` / `Evaluator` / `DataInst`), but it's a declarative schema you lay out, not a pluggable component.

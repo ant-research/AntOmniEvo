@@ -319,6 +319,7 @@ class LocalCandidateStore(CandidateStore):
             self._write_summary_to_disk(candidate_id, summary)
 
     def update_summary_scores(self, candidate_id: str, eval_results: list[EvaluationResult]) -> None:
+        """Replace ONLY the score view of the summary (score_list + avg_score)."""
         summary = self.get_summary(candidate_id)
         if summary is None:
             return
@@ -326,6 +327,14 @@ class LocalCandidateStore(CandidateStore):
         scores = [e.score for e in eval_results]
         summary.avg_score = sum(scores) / len(scores) if scores else 0.0
         summary.last_evaluated_at = datetime.now()
+        self.save_summary(candidate_id, summary)
+
+    def update_summary_metrics(self, candidate_id: str, metrics: dict[str, float]) -> None:
+        """Merge ONLY the generic metrics registry; scores are untouched."""
+        summary = self.get_summary(candidate_id)
+        if summary is None:
+            return
+        summary.metrics.update({key: float(value) for key, value in metrics.items()})
         self.save_summary(candidate_id, summary)
 
     # ---- Analysis ----

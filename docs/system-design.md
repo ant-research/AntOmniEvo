@@ -50,7 +50,7 @@ antomnievo/
 ├── evaluator/           # reference Evaluator impls
 ├── dataset/             # reference DataInst subclasses + loaders
 ├── store/               # LocalCandidateStore: filesystem-backed candidate storage
-├── evolution_algorithm/ # evolution algorithms: ParetoFrontierEvolutionAlgorithm
+├── evolution_algorithm/ # evolution algorithms: ParetoFrontierEvolutionAlgorithm, MapElitesEvolutionAlgorithm
 ├── model/               # pydantic models: CandidateMeta / RunAnalysis / ChangeLogEntry / Budget / tunable_artifact_schema …
 └── common/              # config / theta_llm / utils / tool(rag)
 visualizer/              # standalone React + Flask visualizer (separate package `ant-omnievo-visualizer`)
@@ -158,10 +158,39 @@ State machine: `pending` (selectable) ↔ `evolving` (occupying a slot) ↔ `una
 - **Reflection flow** (`reflect`): Phase 1 swaps in `REFLECTION_ANALYSIS_PROMPT_TEMPLATE`, pre-loading the whole chain context (chain_id_path, per-data score table with Δ columns, attributed changelog, every chain link's prior analysis for that `data_id`, chain-link run files) into the prompt, forcing the five-method diagnosis + A–I diagnosis table, preferring REMOVE/REPLACE, citing the responsible chain link in `artifact_issue`, hunting "lost wins." Phase 2 is mechanically unchanged; all chain learning lives only in the analysis JSON layer.
 - **The two built-in backends** differ only in the CLI: `ClaudeCodeProposer` (`claude --print --output-format stream-json --dangerously-skip-permissions …`) relies on prompt-declared access rules; `PiCodingAgentProposer` (`pi --mode json -e block-val-system-run.ts -e enforce-changelog-cli.ts …`) uses extensions to hard-block "read val" + "bypass changelog CLI." The Pi path is more controlled.
 
-## 6. Evolution algorithm `ParetoFrontierEvolutionAlgorithm`
+## 6. Evolution algorithms
+
+### 6.1 `ParetoFrontierEvolutionAlgorithm`
 
 - **`select(num)`**: select only from `pending`; compute each candidate's `max_score_count` (how many dimensions / `data_id`s it achieves the population-wide best score on) and weighted-random-sample without replacement; uniform-random when no scores exist; empty return = "no work," scheduler waits for an in-flight slot. Intuition: multi-dimension leaders first, protecting versatile candidates.
 - **`eliminate()`**: both `pending` and `evolving` participate, only `pending` can be retired. Phase 1 Pareto weak-dominance pruning (A dominates B iff A ≥ B on every dimension), Phase 2 keeps top N by `(avg_score, generation, created_at)` when survivors exceed `max_candidate_num`. This combined strategy is called **micro-pareto**.
+
+### 6.2 `MapElitesEvolutionAlgorithm` (quality-diversity)
+
+MAP-Elites keeps one elite per **behavior niche** instead of a global Pareto front, so a lower-scoring strategy in a different cost band survives.
+
+- **grid**: each candidate is binned along `FeatureSpec` dimensions. Default `eval.accuracy × system.latency` (3 × 3); both are behavior descriptors (decide *which* cell a candidate lands in). Fitness is always `avg_score` — the task-defined score, possibly a fusion of several metrics — and ranks candidates *within* a cell. Descriptors use raw metrics rather than the fused score, which would be collinear with a latency dimension. Accuracy uses `log1p`-free linear scaling; cost dimensions use `log1p` scaling. Adaptive ranges **track the live population**: they expand on new extremes and shrink toward the observed min/max (plus a 10% margin) on every call, so a dead outlier (e.g. a 381s candidate) cannot pin the bounds and collapse the grid into one cell. Add `system.tokens` (or any custom metric) via `FeatureSpec` when needed.
+- **metrics source**: `CandidateSummary.metrics` — a generic `<source>.<name>` registry. `system.tokens` / `system.latency` are collected automatically; systems/evaluators may add custom numeric metrics without touching the EA.
+- **`select(num)`**: the population IS the archive — only archive elites are selectable, all three modes sample them (exploration: cell-uniform; exploitation: uniform over elites; illumination: weighted toward under-visited cells). When every elite is `evolving`, `select()` returns `[]` and the slot waits; idling is the price of archive purity.
+- **`eliminate()`**: keep each cell's top-`elite_per_cell` elites (default 2 — the second-best of a niche is archived too, giving the selection operator sub-optimal-but-different mutation starting points) and the global best; retire every other pending candidate. When `pareto_filter_elites=True` (default), cell elites are first Pareto-filtered over `score + configured descriptors`, dropping useless corners such as "high latency + low score". Never retire evolving candidates.
+- **`accept_candidate(ctx)`**: the hook is used only for hard `constraints` (e.g. `system.latency <= N`): a child that breaks a budget its parent respected is rejected before paying for a val rollout. It does not widen the score gate — quality-diversity comes from `select`/`eliminate` keeping one elite per niche, not from accepting score-losing children.
+- **reflection**: still score-only. MAP-Elites adds no cost guard of its own — the mara chain is the score-repair operator. If you need a hard budget, use `constraints`; if you need a custom niche guard, override `is_reflection_result_acceptable` in your own EA.
+
+**When to use MAP-Elites**
+
+- You care about more than score: e.g. keep a token-efficient strategy alongside the highest-scoring one.
+- Scores are noisy or plateau, and cost/latency varies meaningfully between mutations.
+- You want the search to cover distinct strategies instead of converging on one lineage.
+
+**When NOT to use it**
+
+- You only care about the highest score and cost is irrelevant — the Pareto/top-N EA is simpler and spends every slot on the frontier.
+- The cost bands would all fill after a handful of candidates and stay flat; QD then adds bookkeeping without opening new niches.
+
+**When to override the two gates**
+
+- `accept_candidate`: override when "worth validating" is not just "beats parent on score" — QD novelty, hard budget, task-specific acceptance.
+- `is_reflection_result_acceptable`: override when a score win may be undesirable because it leaves the target niche or breaks a budget. Do not override for plain score/Pareto search.
 
 ## 7. Budget and stopping
 

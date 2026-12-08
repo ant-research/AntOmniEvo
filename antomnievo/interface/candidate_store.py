@@ -389,6 +389,19 @@ class CandidateStore(ABC):
         """
 
     @abstractmethod
+    def update_summary_metrics(self, candidate_id: str, metrics: dict[str, float]) -> None:
+        """Merge aggregated candidate-level metrics into ``summary.metrics``.
+
+        Generic channel — no evolution-algorithm semantics. Producers (Optimizer /
+        System / Evaluator) write ``<source>.<name>`` keys; consumers
+        (EvolutionAlgorithm, visualizer, analysis) read them.
+
+        Args:
+            candidate_id: The candidate id whose summary metrics to update.
+            metrics: Metric key → value map to merge (existing keys are overwritten).
+        """
+
+    @abstractmethod
     def get_best_candidate(self) -> tuple[CandidateMeta, CandidateSummary] | None:
         """Return (meta, summary) of the best *alive* candidate by ``avg_score``.
 
