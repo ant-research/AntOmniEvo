@@ -1,0 +1,33 @@
+docs/how-to-view-and-use-antomnievo.zh-CN.md
+  s_c91a4ce08b417e::t_fe74b152096752 1-96
+docs/how-to-view-and-use-antomnievo.md
+  s_c91a4ce08b417e::t_faef8c1c31975c 1-98
+README.md
+  s_c91a4ce08b417e::t_0c400ee28c0e8d 53
+README.zh-CN.md
+  s_c91a4ce08b417e::t_e5c6a4b20185d0 58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a8ccc24f699468140ddd634fccb422ac69c08d27",
+  "prompts": {},
+  "sessions": {
+    "s_c91a4ce08b417e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81f387a8-5c04-49dc-8225-e5222300d094",
+        "model": "glink/Kimi-K3.1-Pro:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_0c400ee28c0e8d": 2,
+    "t_4708ba7e6a9a1b": 2,
+    "t_9a80c5cc3f06df": 2,
+    "t_e5c6a4b20185d0": 2,
+    "t_faef8c1c31975c": 2,
+    "t_fe74b152096752": 2
+  }
+}
