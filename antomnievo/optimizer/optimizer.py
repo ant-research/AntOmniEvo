@@ -67,6 +67,7 @@ class Optimizer:
         num_proposals: int = 1,
         max_reflection_iterations: int = 0,
         min_improvement_per_batch: float = 0.0,
+        perfect_score_threshold: float = 1.0,
         initial_artifacts_dir: str | None = None,
         metric_specs: dict[str, MetricSpec] | None = None,
     ):
@@ -113,6 +114,12 @@ class Optimizer:
             min_improvement_per_batch: Required absolute batch score improvement
                 (``new_sum - old_sum``) to accept a child without entering the mara
                 chain. 0.0 keeps the legacy "any positive delta" behavior.
+            perfect_score_threshold: Score at or above which a run/candidate counts
+                as "perfect" (nothing left to improve). 1.0 (default) keeps the
+                legacy exact-perfect behavior; on continuous score scales (e.g.
+                e2e), cases almost never reach exact 1.0, so the legacy "perfect"
+                shortcuts become dead code — lower this (e.g. 0.9) to make them
+                live.
             metric_specs: Optional aggregation overrides for generic candidate
                 metrics (``CandidateSummary.metrics``). Built-in ``system.tokens`` /
                 ``system.latency`` are collected regardless; pass a spec to change
@@ -131,6 +138,7 @@ class Optimizer:
         self.statistics = candidate_store.get_statistics()
         self.max_reflection_iterations = max_reflection_iterations
         self.min_improvement_per_batch = min_improvement_per_batch
+        self.perfect_score_threshold = float(perfect_score_threshold)
         self.initial_artifacts_dir = initial_artifacts_dir
         self.metric_specs = dict(metric_specs or {})
 
@@ -150,6 +158,7 @@ class Optimizer:
             "num_proposals": num_proposals,
             "max_reflection_iterations": max_reflection_iterations,
             "min_improvement_per_batch": min_improvement_per_batch,
+            "perfect_score_threshold": self.perfect_score_threshold,
             "train_dataset_size": len(train_dataset),
             "val_dataset_size": len(val_dataset),
             "train_inst_ids": [inst.id for inst in train_dataset],
@@ -173,16 +182,27 @@ class Optimizer:
         improvement: float,
         new_scores: list[float],
         threshold: float,
+        perfect_threshold: float = 1.0,
     ) -> bool:
         """Whether a child's improvement over its parent is sufficient to accept.
 
         Accepts if either condition holds:
           - improvement >= threshold AND improvement > 0 (clears the bar)
-          - all scores are perfect (nothing left to improve, accept immediately)
+          - all scores are perfect at ``perfect_threshold`` (nothing left to
+            improve, accept immediately)
+
+        The perfect-score branch additionally requires ``improvement > -SCORE_EPS``
+        (no-regress guard): with a lowered threshold a "perfect" batch is common,
+        and the shortcut must not swallow a child that REGRESSED against its
+        parent. Under the legacy threshold (1.0) the guard is a no-op (a
+        perfect child's sum cannot be below its parent's).
         """
         if improvement >= threshold and improvement > SCORE_EPS:
             return True
-        return all(s >= 1.0 - SCORE_EPS for s in new_scores)
+        return (
+            all(s >= perfect_threshold - SCORE_EPS for s in new_scores)
+            and improvement > -SCORE_EPS
+        )
 
     def _budget_exhausted(self) -> str | None:
         """Return a description of the first exhausted budget limit, or None.
@@ -368,7 +388,7 @@ class Optimizer:
         resumes at the ADVANCED position if accepted (no extra ``set_progress``
         call needed downstream).
         """
-        if all(score >= 1.0 - SCORE_EPS for score in old_rollout.scores):
+        if all(score >= self.perfect_score_threshold - SCORE_EPS for score in old_rollout.scores):
             logger.info(f"Selected candidate {parent_id} already perfect on batch, skipping")
             return None
         new_meta = self.candidate_store.create_child(
@@ -476,8 +496,8 @@ class Optimizer:
             self.candidate_store.retire(new_id)
             return None
 
-        if self._is_improvement_accepted(improvement, new_scores, threshold):
-            is_perfect = all(s >= 1.0 - SCORE_EPS for s in new_scores)
+        if self._is_improvement_accepted(improvement, new_scores, threshold, self.perfect_score_threshold):
+            is_perfect = all(s >= self.perfect_score_threshold - SCORE_EPS for s in new_scores)
             logger.info(
                 f"New candidate {new_id} {'has perfect score' if is_perfect else 'cleared batch threshold'} "
                 f"(new={new_sum:.4f} - old={old_sum:.4f} = {improvement:+.4f})"
@@ -639,8 +659,8 @@ class Optimizer:
 
             # Met threshold or perfect score — stop early.
             improvement = new_sum - original_parent_sum
-            if self._is_improvement_accepted(improvement, rollout.scores, threshold):
-                is_perfect = all(e.score >= 1.0 - SCORE_EPS for e in rollout.evals)
+            if self._is_improvement_accepted(improvement, rollout.scores, threshold, self.perfect_score_threshold):
+                is_perfect = all(e.score >= self.perfect_score_threshold - SCORE_EPS for e in rollout.evals)
                 logger.info(
                     f"Reflection iter {depth}: {'perfect score' if is_perfect else 'cleared threshold'}, "
                     f"stopping reflection loop"

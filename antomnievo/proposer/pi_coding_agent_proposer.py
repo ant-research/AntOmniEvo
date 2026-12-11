@@ -64,6 +64,8 @@ class PiCodingAgentProposer(BaseProposer):
         concurrency: int = 2,
         skip_perfect_score_runs: bool = False,
         last_n_analysis: int | None = None,
+        perfect_score_threshold: float = 1.0,
+        max_analyses_per_cycle: int | None = None,
     ):
         super().__init__(
             tunable_artifact_schema=tunable_artifact_schema,
@@ -74,6 +76,8 @@ class PiCodingAgentProposer(BaseProposer):
             concurrency=concurrency,
             skip_perfect_score_runs=skip_perfect_score_runs,
             last_n_analysis=last_n_analysis,
+            perfect_score_threshold=perfect_score_threshold,
+            max_analyses_per_cycle=max_analyses_per_cycle,
         )
         self._config = PiCodingAgentConfig(
             pi_path=pi_path,

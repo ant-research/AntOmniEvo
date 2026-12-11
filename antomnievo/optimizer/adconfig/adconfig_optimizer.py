@@ -21,9 +21,10 @@ class AdConfigOptimizer(Optimizer):
     RunRecord (trajectory + score + reason) is persisted to the candidate store
     via `Optimizer._save_run_record_list`.
 
-    If you later want a full multi-stage eval report for a specific candidate,
-    re-run `evaluate.py --eval-stage all` manually OUTSIDE the optimizer loop on
-    that candidate's predictions (snapshot predictions.jsonl yourself if needed).
+    If you later want an eval report at a DIFFERENT stage than the configured one
+    (e.g. a cheap `--eval-stage deterministic` re-score of an `all`-stage candidate),
+    re-run `evaluate.py` manually OUTSIDE the optimizer loop on that candidate's
+    predictions (snapshot predictions.jsonl yourself if needed).
     """
 
     async def _run_and_evaluate(

@@ -12,6 +12,7 @@ logs/
 CLAUDE.md
 task/
 .DS_Store
+config/
 config-local/
 antomnievo/proposer/config/pi/models.json
 
