@@ -1,20 +1,25 @@
 """Generic trajectory utilities shared across coding agent implementations."""
 
 import logging
+import re
 
 from antomnievo.model.trajectory import Span, Trajectory
 
 logger = logging.getLogger(__name__)
 
-_ISSUE_PATTERNS: list[tuple[str, str]] = [
-    ("requested permissions to", "Permission denied"),
-    ("haven't granted it yet", "Permission not granted"),
-    ("context window is full", "Context window full"),
-    ("context length exceeded", "Context length exceeded"),
-    ("input length exceeds maximum", "Input length exceeds maximum"),
-    ("prompt is too long", "Prompt too long"),
-    ("rate limit", "Rate limited"),
-    ("server error", "Server error"),
+# Word-boundary regexes: tool results often contain file dumps (changelogs,
+# trajectories) whose PROSE matches naive substrings — e.g. "separate limits"
+# contains "rate limit" across a word boundary. \b keeps the patterns on
+# standalone phrases so data content cannot raise operational false alarms.
+_ISSUE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\brequested permissions to\b"), "Permission denied"),
+    (re.compile(r"\bhaven't granted it yet\b"), "Permission not granted"),
+    (re.compile(r"\bcontext window is full\b"), "Context window full"),
+    (re.compile(r"\bcontext length exceeded\b"), "Context length exceeded"),
+    (re.compile(r"\binput length exceeds maximum\b"), "Input length exceeds maximum"),
+    (re.compile(r"\bprompt is too long\b"), "Prompt too long"),
+    (re.compile(r"\brate limit(?:ed|s)?\b"), "Rate limited"),
+    (re.compile(r"\bserver error\b"), "Server error"),
 ]
 
 
@@ -31,8 +36,13 @@ def check_trajectory_issues(trajectory: Trajectory, phase: str = "") -> None:
     def _scan_text(text: str, source: str) -> None:
         text_lower = text.lower()
         for pattern, label in _ISSUE_PATTERNS:
-            if pattern.lower() in text_lower:
-                issue = f"{prefix}{label} in {source}: {text[:200]}"
+            match = pattern.search(text_lower)
+            if match:
+                # Quote around the match, not the head of the text: the
+                # warning must show what fired, and file dumps rarely fit
+                # in a 200-char head.
+                lo, hi = max(0, match.start() - 100), min(len(text), match.end() + 100)
+                issue = f"{prefix}{label} in {source}: ...{text[lo:hi]}..."
                 if issue not in seen:
                     seen.add(issue)
                     logger.warning(issue)

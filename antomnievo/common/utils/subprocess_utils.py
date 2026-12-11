@@ -60,7 +60,7 @@ def kill_process_tree(process: asyncio.subprocess.Process) -> None:
 async def communicate_with_timeout(
     process: asyncio.subprocess.Process, timeout: float, label: str,
 ) -> tuple[bytes, bytes]:
-    """``process.communicate()`` bounded by ``timeout``; kills the process tree on expiry.
+    """Bound ``process.communicate()``; kill and reap on timeout or cancellation.
 
     ``asyncio.wait_for`` alone only cancels the *await* — the subprocess keeps
     running (and, for a coding agent, keeps consuming tokens and editing files
@@ -68,16 +68,38 @@ async def communicate_with_timeout(
 
     Raises:
         AgentTimeoutError: the process did not finish within ``timeout`` seconds.
+        asyncio.CancelledError: the caller cancelled the wait; propagated after cleanup.
     """
     try:
         return await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except asyncio.TimeoutError:
-        logger.error(f"{label} exceeded its {timeout}s timeout; killing pid {process.pid} and its children")
+    except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        if cancelled:
+            logger.info(f"{label} cancelled; killing pid {process.pid} and its children")
+        else:
+            logger.error(f"{label} exceeded its {timeout}s timeout; killing pid {process.pid} and its children")
         kill_process_tree(process)
+        # Salvage what the process had already written before the kill: an
+        # agent's streamed output shows exactly where it was when it hung (pi
+        # in --mode json emits one NDJSON event per turn/tool call). The
+        # writers are dead now, so a fresh communicate() drains the buffered
+        # bytes until EOF; whatever isn't readable within the grace window is
+        # lost, but a hang's last turn is always preserved for the post-mortem.
+        stdout, stderr = b"", b""
         try:
-            await asyncio.wait_for(process.wait(), timeout=_REAP_GRACE_SECONDS)
-        except asyncio.TimeoutError:
-            logger.warning(f"{label} pid {process.pid} did not exit within {_REAP_GRACE_SECONDS}s of SIGKILL")
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=_REAP_GRACE_SECONDS)
+        except (asyncio.TimeoutError, RuntimeError, ProcessLookupError):
+            logger.warning(
+                f"{label} pid {process.pid} did not exit within {_REAP_GRACE_SECONDS}s of SIGKILL")
+        if cancelled:
+            raise
+        stdtail = stdout.decode(errors="replace")[-4000:]
+        if stdtail:
+            logger.error(f"{label} partial stdout before kill:\n{stdtail}")
+        errtail = stderr.decode(errors="replace")[-1000:]
+        if errtail:
+            logger.error(f"{label} partial stderr before kill:\n{errtail}")
         raise AgentTimeoutError(
             f"{label} timed out after {timeout}s; pid {process.pid} and its children were killed"
         ) from None

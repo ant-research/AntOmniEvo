@@ -50,7 +50,7 @@ antomnievo/
 ├── evaluator/           # Evaluator 参照实现
 ├── dataset/             # DataInst 子类与 loader 参照
 ├── store/               # LocalCandidateStore: 文件系统实现的 candidate 存储
-├── evolution_algorithm/ # 进化算法: ParetoFrontierEvolutionAlgorithm
+├── evolution_algorithm/ # 进化算法: ParetoFrontierEvolutionAlgorithm、MapElitesEvolutionAlgorithm
 ├── model/               # pydantic 模型: CandidateMeta / RunAnalysis / ChangeLogEntry / Budget / tunable_artifact_schema …
 └── common/              # config / theta_llm / utils / tool(rag)
 visualizer/              # 独立的 React + Flask 可视化前端(单独的子包 `ant-omnievo-visualizer`)
@@ -158,10 +158,39 @@ sequenceDiagram
 - **反思流程**(`reflect`):Phase 1 改用 `REFLECTION_ANALYSIS_PROMPT_TEMPLATE`,把整条链上下文(chain_id_path、逐题分数表带 Δ 列、归属化 changelog、每个链节对该 data_id 已有 analysis、链节 run 文件)**预加载进 prompt**,强制五法诊断 + A–I 诊断表,偏好 REMOVE/REPLACE、要求点名责任链节、找「丢失的赢点」。Phase 2 机制完全不变,链路学习只体现在 analysis JSON 一层。
 - **两个内置后端**只差用哪个 CLI:`ClaudeCodeProposer`(`claude --print --output-format stream-json --dangerously-skip-permissions …`)走 prompt 声明访问控制;`PiCodingAgentProposer`(`pi --mode json -e block-val-system-run.ts -e enforce-changelog-cli.ts …`)用 extension 硬拦「读 val」+「绕过 changelog CLI」。Pi 路线更受控。
 
-## 6. 进化算法 `ParetoFrontierEvolutionAlgorithm`
+## 6. 进化算法
+
+### 6.1 `ParetoFrontierEvolutionAlgorithm`
 
 - **`select(num)`**:只在 `pending` 里选;算每个候选的 `max_score_count`(在多少个维度/`data_id` 上拿到全种群最高分)作权重加权随机采样(不放回);无分数时均匀随机;空返回 = 「没活」,调度器等在飞 slot 完成再重试。直观:多维度领导者优先,保护多面手。
 - **`eliminate()`**:`pending`+`evolving` 都参与比较,只 retire `pending`。Phase 1 Pareto 弱支配剪枝(A 支配 B iff A 每维 ≥ B),Phase 2 超过 `max_candidate_num` 时按 `(avg_score, generation, created_at)` 降序保留前 N。这套组合策略称为 **micro-pareto**。
+
+### 6.2 `MapElitesEvolutionAlgorithm`(质量-多样性)
+
+MAP-Elites 不是保留全局 Pareto 前沿,而是**每个行为 niche 保留一个 elite**,让“分数略低但成本档位不同”的策略也能活下来。
+
+- **网格**:每个候选按 `FeatureSpec` 维度分箱。默认 `eval.accuracy × system.latency`(3 × 3),两者都是行为描述符(决定落在哪个 cell);fitness 始终是 `avg_score`——任务定义的分数,可能是多个指标的融合——决定同一 cell 内谁当 elite。描述符刻意用原始指标而不是融合 score,否则与 latency 维度共线。accuracy 用线性分箱,cost 维度用 `log1p`。自适应范围**跟随当前种群**:新极值出现时扩张,每次调用向观测 min/max ±10% margin 收缩——死去的 outlier(如 381s 的候选)不会再把边界钉死、把整个网格压塌进一个格子。需要时通过 `FeatureSpec` 增加 `system.tokens` 或任意自定义指标。
+- **指标来源**:`CandidateSummary.metrics`,通用 `<source>.<name>` 注册表。`system.tokens` / `system.latency` 自动采集;System / Evaluator 可写入自定义数值指标,无需改 EA。
+- **`select(num)`**:**种群即 archive**——只有 archive elite 可被选中,三种模式都在 elite 上采样(探索:cell 间均匀;利用:elite 全局均匀;照亮:偏向访问次数少的 cell)。elite 全部在 `evolving` 时返回 `[]`,slot 等待——空闲是纯 archive 语义的代价。archive 成员资格按 `pending + evolving` 一起算,避免“elite 在跑、同格平民临时冒名”。
+- **`eliminate()`**:每个 cell 保留 top-`elite_per_cell`(默认 2——同一 niche 的第二名也入 archive,让 select 能从“次优但不同”的个体出发变异),外加全局 best;其余 pending 全部 retire,没有平民填充层。`pareto_filter_elites=True`(默认)时,先对 cell elite 按 `score + 配置维度` 做 Pareto 过滤,去掉“高延迟 + 低分”这类无用角落。不动 evolving。
+- **`accept_candidate(ctx)`**:只用于硬约束(如 `system.latency <= N`):child 突破了 parent 原本满足的预算时,在跑 val 之前直接拒绝。它不放宽 score 门槛——质量-多样性来自 `select`/`eliminate` 的每格保 elite,而不是接受分数更低的 child。
+- **reflection**:仍然只优化 score。MAP-Elites 自己不加成本守卫——mara chain 继续做“分数修复”。需要硬预算就用 `constraints`;需要自定义 niche 守卫,在自己的 EA 里覆写 `is_reflection_result_acceptable`。
+
+**什么时候适合用 MAP-Elites**
+
+- 你关心的不只是分数:例如希望同时保留“高分但贵”和“分数略低但 token 很省”的策略。
+- 分数噪声大或很快 plateau,而不同变异之间的成本/耗时差异明显。
+- 你希望搜索覆盖不同做法,而不是收敛到单一 lineage。
+
+**什么时候不适合**
+
+- 只关心最高分、成本无所谓:直接用 Pareto/top-N EA 更简单,每个 slot 都花在前沿上。
+- 几个成本档位很快就被填满、之后不再产生新 niche:QD 只增加记账成本,没有额外收益。
+
+**什么时候覆写两个钩子**
+
+- `accept_candidate`:当“值不值得 validate”不等于“batch 分数是否赢过 parent”时覆写——QD 新档位、硬预算、任务特有规则。
+- `is_reflection_result_acceptable`:当分数提升可能不可取(跨出目标 niche、超预算)时覆写。纯分数/Pareto 搜索不要覆写。
 
 ## 7. 预算与停止
 
