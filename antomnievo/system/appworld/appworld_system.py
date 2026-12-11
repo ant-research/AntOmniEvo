@@ -10,6 +10,7 @@ from antomnievo.common.utils.concurrency_pool import ConcurrencyPool
 from antomnievo.interface.data_inst import DataInst
 from antomnievo.interface.system import System
 from antomnievo.model.candidate_data import CandidateMeta
+from antomnievo.model.metrics import trajectory_duration
 from antomnievo.model.rollout_result import RolloutResult
 from antomnievo.model.system_result import SystemResult
 from antomnievo.model.trajectory import Span, Trajectory
@@ -284,6 +285,14 @@ class AppWorldSystem(System):
                 tmp_dir, experiment_name, task_id,
             )
 
+            # Per-task wall time from this task's own trajectory span bounds
+            # (min start -> max end across spans). Reported as a system metric
+            # so downstream consumers (latency evaluator, MAP-Elites
+            # ``system.latency`` descriptor, constraints) see an exact
+            # per-item value instead of a batch-average proxy. Tasks whose
+            # trajectory lacks timestamps simply omit the metric.
+            latency = trajectory_duration(trajectory)
+
             status = task_info.get("status", "unknown")
             output_content = "completed" if status == "completed" else f"failed: {task_info.get('error', 'unknown')}"
 
@@ -291,6 +300,7 @@ class AppWorldSystem(System):
                 trajectory=trajectory,
                 output=RolloutResult(content=output_content),
                 usage=usage,
+                metrics={"system.latency": latency} if latency is not None else {},
             ))
 
         return results

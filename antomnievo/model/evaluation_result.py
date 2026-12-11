@@ -11,3 +11,11 @@ class EvaluationResult(BaseModel):
     score: float = Field(description="Evaluation score (0.0 to 1.0)")
     reason: str = Field(description="Explanation of the score")
     usage: UsageStats | None = Field(default=None, description="Token usage statistics", exclude=True)
+    metrics: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Optional free-form numeric metrics reported by the evaluator for this "
+            "instance (e.g. precision, recall, rubric_score). Keys are automatically "
+            "qualified with 'eval.' when aggregated."
+        ),
+    )

@@ -73,17 +73,33 @@ async def communicate_with_timeout(
     try:
         return await asyncio.wait_for(process.communicate(), timeout=timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
-        if isinstance(exc, asyncio.CancelledError):
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        if cancelled:
             logger.info(f"{label} cancelled; killing pid {process.pid} and its children")
         else:
             logger.error(f"{label} exceeded its {timeout}s timeout; killing pid {process.pid} and its children")
         kill_process_tree(process)
+        # Salvage what the process had already written before the kill: an
+        # agent's streamed output shows exactly where it was when it hung (pi
+        # in --mode json emits one NDJSON event per turn/tool call). The
+        # writers are dead now, so a fresh communicate() drains the buffered
+        # bytes until EOF; whatever isn't readable within the grace window is
+        # lost, but a hang's last turn is always preserved for the post-mortem.
+        stdout, stderr = b"", b""
         try:
-            await asyncio.wait_for(process.wait(), timeout=_REAP_GRACE_SECONDS)
-        except asyncio.TimeoutError:
-            logger.warning(f"{label} pid {process.pid} did not exit within {_REAP_GRACE_SECONDS}s of SIGKILL")
-        if isinstance(exc, asyncio.CancelledError):
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=_REAP_GRACE_SECONDS)
+        except (asyncio.TimeoutError, RuntimeError, ProcessLookupError):
+            logger.warning(
+                f"{label} pid {process.pid} did not exit within {_REAP_GRACE_SECONDS}s of SIGKILL")
+        if cancelled:
             raise
+        stdtail = stdout.decode(errors="replace")[-4000:]
+        if stdtail:
+            logger.error(f"{label} partial stdout before kill:\n{stdtail}")
+        errtail = stderr.decode(errors="replace")[-1000:]
+        if errtail:
+            logger.error(f"{label} partial stderr before kill:\n{errtail}")
         raise AgentTimeoutError(
             f"{label} timed out after {timeout}s; pid {process.pid} and its children were killed"
         ) from None

@@ -14,6 +14,8 @@ from antomnievo.interface.system import System
 from antomnievo.model.antomnievo_data import (
     SCORE_EPS,
     AcceptedCandidate,
+    CandidateAcceptanceContext,
+    CandidateDecision,
     ChainNode,
     IterationRecord,
     MaraChain,
@@ -25,6 +27,10 @@ from antomnievo.model.antomnievo_data import (
 from antomnievo.model.budget import Budget, BudgetUsage
 from antomnievo.model.candidate_data import CandidateMeta, RunRecord
 from antomnievo.model.evaluation_result import EvaluationResult
+from antomnievo.model.metrics import (
+    MetricSpec,
+    aggregate_rollout_metrics,
+)
 from antomnievo.model.system_result import SystemResult
 
 logger = logging.getLogger(__name__)
@@ -62,6 +68,7 @@ class Optimizer:
         max_reflection_iterations: int = 0,
         min_improvement_per_batch: float = 0.0,
         initial_artifacts_dir: str | None = None,
+        metric_specs: dict[str, MetricSpec] | None = None,
     ):
         """
         Args:
@@ -106,6 +113,10 @@ class Optimizer:
             min_improvement_per_batch: Required absolute batch score improvement
                 (``new_sum - old_sum``) to accept a child without entering the mara
                 chain. 0.0 keeps the legacy "any positive delta" behavior.
+            metric_specs: Optional aggregation overrides for generic candidate
+                metrics (``CandidateSummary.metrics``). Built-in ``system.tokens`` /
+                ``system.latency`` are collected regardless; pass a spec to change
+                mean/sum/max/min/last for a custom key.
         """
         self.system = system
         self.proposer = proposer
@@ -121,6 +132,7 @@ class Optimizer:
         self.max_reflection_iterations = max_reflection_iterations
         self.min_improvement_per_batch = min_improvement_per_batch
         self.initial_artifacts_dir = initial_artifacts_dir
+        self.metric_specs = dict(metric_specs or {})
 
         candidate_store.append_parameters({
             "start_time": datetime.now().isoformat(),
@@ -144,6 +156,9 @@ class Optimizer:
             "val_inst_ids": [inst.id for inst in val_dataset],
             "workspace_dir": candidate_store.workspace_dir,
             "initial_artifacts_dir": initial_artifacts_dir,
+            "metric_specs": {
+                name: spec.model_dump() for name, spec in self.metric_specs.items()
+            },
         })
 
         if candidate_store.cleanup_unavailable:
@@ -223,6 +238,14 @@ class Optimizer:
         if split == "train":
             self.statistics.current_rollouts += len(data_list)
         rollout = await self._run_and_evaluate(candidate_id, data_list)
+
+        # Latency is the System's job: a System that can time its own runs
+        # reports ``system.latency`` in ``SystemResult.metrics`` (see
+        # ``AppWorldSystem``); ``extract_run_metrics`` adds a trajectory-span
+        # fallback at aggregation time. No batch-average proxy is injected
+        # here — a missing metric means "this system cannot report latency",
+        # which the metrics pipeline treats as absent, not as zero.
+
         # Account at the shared boundary so baseline and reflection evaluations
         # are included, even if later work in the slot fails.
         for result in rollout.results:
@@ -230,6 +253,20 @@ class Optimizer:
         for evaluation in rollout.evals:
             self.statistics.eval_usage.add(evaluation.usage)
         return rollout
+
+    def _aggregate_rollout_metrics(
+        self, rollout: RolloutEvalResult, split: str = "val"
+    ) -> dict[str, float]:
+        """Turn one rollout into a flat metric map (tokens, latency, custom keys).
+
+        Called twice per slot:
+          - with the TRAINING rollout, to build the ``accept_candidate`` context;
+          - with the VALIDATION rollout, to persist ``CandidateSummary.metrics``.
+        ``split`` is only a call-site label for readability — aggregation itself
+        does not filter by split; the caller decides which rollout to pass.
+        """
+        del split  # kept for call-site readability; aggregation is split-agnostic
+        return aggregate_rollout_metrics(rollout, self.metric_specs)
 
     async def _run_and_evaluate(
         self, candidate_id: str, data_list: list[DataInst],
@@ -254,6 +291,9 @@ class Optimizer:
         rollout = await self._run_and_evaluate_wrapper(candidate_id, self.val_dataset, split="val")
         self._save_run_record_list(candidate_id, self.val_dataset, rollout.results, rollout.evals, split="val")
         self.candidate_store.update_summary_scores(candidate_id, rollout.evals)
+        self.candidate_store.update_summary_metrics(
+            candidate_id, self._aggregate_rollout_metrics(rollout, "val")
+        )
         return rollout.evals
 
     def _save_run_record_list(
@@ -373,11 +413,16 @@ class Optimizer:
     ) -> AcceptedCandidate | None:
         """The child challenges its parent on the batch.
 
-        If the child beats the per-batch improvement threshold, the challenge
-        succeeds and the accepted candidate is returned. Otherwise, when
-        ``max_reflection_iterations > 0``, the child reflects on the failure and
-        may spawn a deeper challenger; the loop returns the first descendant to
-        clear the threshold, or None if every challenger fails.
+        Decision order:
+          1. ``ea.accept_candidate(ctx)`` — the EA may ACCEPT (QD novelty) or
+             REJECT (hard budget) before the default rule is consulted.
+          2. Otherwise the standard rule: child clears the per-batch improvement
+             threshold (or is perfect) -> accept.
+          3. Otherwise, when ``max_reflection_iterations > 0``, enter the mara
+             chain; with reflection disabled the child is retired.
+
+        Note: this method decides whether the child is worth a VALIDATION run. It
+        does not decide archive membership — ``eliminate()`` does that later.
         """
         threshold = self.min_improvement_per_batch
         new_id = proposal.new_id
@@ -392,6 +437,45 @@ class Optimizer:
         logger.info(f"Parent {proposal.parent_id} scores: [{old_detail}], Child  {new_id} scores: [{new_detail}]")
 
         improvement = new_sum - old_sum
+
+        # Let the EA override the standard gate. MAP-Elites uses this to accept a
+        # lower-scoring child that opens a new cost niche, and to reject children
+        # that violate a hard budget before paying for a val rollout.
+        decision = self.ea.accept_candidate(
+            CandidateAcceptanceContext(
+                parent_id=proposal.parent_id,
+                child_id=new_id,
+                parent_batch_scores=old_scores,
+                child_batch_scores=new_scores,
+                improvement=improvement,
+                threshold=threshold,
+                parent_metrics=self._aggregate_rollout_metrics(old_rollout, "train"),
+                child_metrics=self._aggregate_rollout_metrics(new_rollout, "train"),
+                batch_size=len(batch),
+            )
+        )
+
+        if decision == CandidateDecision.ACCEPT:
+            logger.info(
+                f"New candidate {new_id} accepted by EvolutionAlgorithm override "
+                f"(new={new_sum:.4f}, old={old_sum:.4f}, delta={improvement:+.4f})"
+            )
+            return AcceptedCandidate(
+                parent_id=proposal.parent_id,
+                new_id=new_id,
+                old_batch_score_sum=old_sum,
+                new_batch_score_sum=new_sum,
+                accept_reason="ea_accept",
+            )
+
+        if decision == CandidateDecision.REJECT:
+            logger.info(
+                f"New candidate {new_id} rejected by EvolutionAlgorithm override "
+                f"(new={new_sum:.4f}, old={old_sum:.4f}, delta={improvement:+.4f})"
+            )
+            self.candidate_store.retire(new_id)
+            return None
+
         if self._is_improvement_accepted(improvement, new_scores, threshold):
             is_perfect = all(s >= 1.0 - SCORE_EPS for s in new_scores)
             logger.info(
@@ -403,6 +487,7 @@ class Optimizer:
                 new_id=new_id,
                 old_batch_score_sum=old_sum,
                 new_batch_score_sum=new_sum,
+                accept_reason="perfect" if is_perfect else "improvement",
             )
 
         # Below threshold (or regression). Decide between reflection vs reject.
@@ -485,8 +570,10 @@ class Optimizer:
         Returns the best AcceptedCandidate or None if no chain candidate beats the parent.
         """
         original_parent_sum = sum(original_parent_rollout.scores)
+        original_parent_metrics = self._aggregate_rollout_metrics(original_parent_rollout, "train")
         best_id = failed_child_id
         best_rollout = failed_child_rollout
+        best_metrics = self._aggregate_rollout_metrics(failed_child_rollout, "train")
         best_depth = 0
         prev_id = failed_child_id
         # Every candidate in the chain whose lifecycle this method owns: v0 plus
@@ -497,8 +584,10 @@ class Optimizer:
         # evaluated. chain.root=root, chain.last=v_{k-1}. The candidate being
         # produced (v_k) is passed separately as new_candidate_id.
         chain = MaraChain([
-            ChainNode.from_eval_list(original_parent_id, original_parent_rollout.evals),
-            ChainNode.from_eval_list(failed_child_id, failed_child_rollout.evals),
+            ChainNode.from_eval_list(
+                original_parent_id, original_parent_rollout.evals, metrics=original_parent_metrics
+            ),
+            ChainNode.from_eval_list(failed_child_id, failed_child_rollout.evals, metrics=best_metrics),
         ])
 
         for depth in range(1, self.max_reflection_iterations + 1):
@@ -532,7 +621,8 @@ class Optimizer:
             self._save_run_record_list(new_id, batch, rollout.results, rollout.evals)
             new_sum = sum(rollout.scores)
             reflection_detail = ", ".join(f"{e.data_id}={e.score:.4f}" for e in rollout.evals)
-            chain.add(ChainNode.from_eval_list(new_id, rollout.evals))
+            rollout_metrics = self._aggregate_rollout_metrics(rollout, "train")
+            chain.add(ChainNode.from_eval_list(new_id, rollout.evals, metrics=rollout_metrics))
             logger.info(
                 f"Reflection iter {depth}: candidate {new_id} batch sum={new_sum:.4f} "
                 f"(parent_sum={original_parent_sum:.4f}, threshold={threshold:.4f}), "
@@ -540,7 +630,12 @@ class Optimizer:
             )
 
             if new_sum > sum(best_rollout.scores):
-                best_id, best_rollout, best_depth = new_id, rollout, depth
+                best_id, best_rollout, best_metrics, best_depth = (
+                    new_id,
+                    rollout,
+                    rollout_metrics,
+                    depth,
+                )
 
             # Met threshold or perfect score — stop early.
             improvement = new_sum - original_parent_sum
@@ -557,7 +652,13 @@ class Optimizer:
 
         best_sum = sum(best_rollout.scores)
         # try max attempts to find a reflection child that beats the original parent.
-        chain_accepted = best_sum > original_parent_sum + SCORE_EPS
+        # The EA may veto a score win that leaves the target niche (e.g. a fix that
+        # buys score with a large token/latency increase).
+        score_improved = best_sum > original_parent_sum + SCORE_EPS
+        niche_ok = score_improved and self.ea.is_reflection_result_acceptable(
+            original_parent_metrics, best_metrics
+        )
+        chain_accepted = score_improved and niche_ok
 
         # Retire every chain candidate (including v0) except the accepted best.
         # When the chain is rejected, the best stays in but is still retired —
@@ -567,10 +668,17 @@ class Optimizer:
                 continue
             self.candidate_store.retire(cid)
         if not chain_accepted:
-            logger.info(
-                f"Reflection: no descendant beats original parent {original_parent_id} "
-                f"(best_sum={best_sum:.4f} <= parent_sum={original_parent_sum:.4f}, threshold={threshold:.4f}), rejecting chain"
-            )
+            if score_improved and not niche_ok:
+                logger.info(
+                    f"Reflection: best descendant {best_id} beats parent on score "
+                    f"(best_sum={best_sum:.4f} > parent_sum={original_parent_sum:.4f}) "
+                    f"but was vetoed by the EvolutionAlgorithm niche guard, rejecting chain"
+                )
+            else:
+                logger.info(
+                    f"Reflection: no descendant beats original parent {original_parent_id} "
+                    f"(best_sum={best_sum:.4f} <= parent_sum={original_parent_sum:.4f}, threshold={threshold:.4f}), rejecting chain"
+                )
             return None
 
         logger.info(
@@ -583,6 +691,7 @@ class Optimizer:
             old_batch_score_sum=original_parent_sum,
             new_batch_score_sum=best_sum,
             reflection_depth=best_depth,
+            accept_reason="reflection",
         )
 
     async def _step_validate(
@@ -591,12 +700,20 @@ class Optimizer:
     ) -> tuple[float, RolloutEvalResult]:
         """Validate one accepted candidate on the val set.
 
+        Writes both halves of ``CandidateSummary``: per-data scores via
+        ``update_summary_scores`` and the generic metric registry via
+        ``update_summary_metrics`` (tokens, latency, custom keys). The metric
+        registry is what MAP-Elites uses for its behavior grid.
+
         Returns (val_avg_score, rollout_result).
         """
         new_id = accepted.new_id
         val_rollout = await self._run_and_evaluate_wrapper(new_id, self.val_dataset, split="val")
         self._save_run_record_list(new_id, self.val_dataset, val_rollout.results, val_rollout.evals, split="val")
         self.candidate_store.update_summary_scores(new_id, val_rollout.evals)
+        self.candidate_store.update_summary_metrics(
+            new_id, self._aggregate_rollout_metrics(val_rollout, "val")
+        )
         new_avg = sum(val_rollout.scores) / len(val_rollout.scores) if val_rollout.scores else 0
         logger.info(f"New candidate {new_id} avg_score: {new_avg:.4f}")
         return new_avg, val_rollout
