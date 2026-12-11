@@ -34,7 +34,7 @@ The analogy: a shovel contains no ore, but it lets you sift through an entire de
 |---|---|---|
 | **A: Known to be feasible** | A human workflow can clearly accomplish it | Use it directly. The value is saved labor and coverage of a search space too broad for people to explore fully |
 | **B: Known to be infeasible** | A human workflow cannot accomplish it either | Do not use it. The framework cannot rescue an infeasible direction |
-| **C: Feasibility unknown** | You only find out by trying (for example, agentic approaches to text-to-SQL, or whether deep distillation can uncover a differentiated advantage) | **Where the framework delivers the greatest value**: it turns "Should we spend three months of human effort trying this?" into "Let's spend a few days of compute trying it" |
+| **C: Feasibility unknown** | You only find out by trying (for example, agentic approaches to text-to-SQL, or whether a multi-model labeling system can uncover and leverage the distinct strengths of different models) | **Where the framework delivers the greatest value**: it turns "Should we spend three months of human effort trying this?" into "Let's spend a few days of compute trying it" |
 
 Type C deserves particular emphasis: **finding ore is valuable, and so is finding no ore**—"there is no ore here" is itself useful information. The framework reduces the cost of obtaining that information from three months of human effort to a few days of compute. That trade is worthwhile either way.
 
