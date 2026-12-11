@@ -50,6 +50,7 @@ It works for any system that can be expressed as a directory of tunable files an
 
 | Topic | English | 中文 |
 | --- | --- | --- |
+| How to view & use AntOmniEvo | [docs/how-to-view-and-use-antomnievo.md](./docs/how-to-view-and-use-antomnievo.md) | [docs/how-to-view-and-use-antomnievo.zh-CN.md](./docs/how-to-view-and-use-antomnievo.zh-CN.md) |
 | Install & quick start | [docs/quickstart.md](./docs/quickstart.md) | [docs/quickstart.zh-CN.md](./docs/quickstart.zh-CN.md) |
 | Features | [docs/features.md](./docs/features.md) | [docs/features.zh-CN.md](./docs/features.zh-CN.md) |
 | Extensibility | [docs/extensibility.md](./docs/extensibility.md) | [docs/extensibility.zh-CN.md](./docs/extensibility.zh-CN.md) |

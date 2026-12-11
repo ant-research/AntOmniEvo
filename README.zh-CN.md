@@ -55,6 +55,7 @@ AntOmniEvo 是一个面向 AI agent 系统的 auto-evolution(自动进化)框架
 
 | 主题 | 中文 | English |
 | --- | --- | --- |
+| 如何正确看待和使用 AntOmniEvo | [docs/how-to-view-and-use-antomnievo.zh-CN.md](./docs/how-to-view-and-use-antomnievo.zh-CN.md) | [docs/how-to-view-and-use-antomnievo.md](./docs/how-to-view-and-use-antomnievo.md) |
 | 安装与快速开始 | [docs/quickstart.zh-CN.md](./docs/quickstart.zh-CN.md) | [docs/quickstart.md](./docs/quickstart.md) |
 | 系统特点 | [docs/features.zh-CN.md](./docs/features.zh-CN.md) | [docs/features.md](./docs/features.md) |
 | 可扩展性 | [docs/extensibility.zh-CN.md](./docs/extensibility.zh-CN.md) | [docs/extensibility.md](./docs/extensibility.md) |
