@@ -1,0 +1,21 @@
+docs/how-to-view-and-use-antomnievo.md
+  s_c48fae179ed712::t_fd559b5f1e53f4 37
+docs/how-to-view-and-use-antomnievo.zh-CN.md
+  s_c48fae179ed712::t_8b88a0712312de 37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4ef0bd2345c8ccc80947e68eea6d0915aee1411e",
+  "prompts": {},
+  "sessions": {
+    "s_c48fae179ed712": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "afa50265-87cd-4f90-a48e-81eabd139f72",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
