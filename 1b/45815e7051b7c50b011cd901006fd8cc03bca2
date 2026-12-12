@@ -100,5 +100,8 @@ uv.lock
       },
       "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
     }
+  },
+  "trace_turns": {
+    "t_f84d7d8886caef": 70
   }
 }
