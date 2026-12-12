@@ -1,0 +1,182 @@
+antomnievo/evolution_algorithm/map_elites.py
+  s_89f49ab240cf09::t_35eb38c3c164f4 501-507,509
+  s_c48fae179ed712::t_fb9bf498d5e0b8 203-219,303-321,325-326,328,373-376,634,636-639,661-670
+  s_c48fae179ed712::t_22701279ee89de 671
+antomnievo/evaluator/ctxopt/ctxopt_evaluator.py
+  s_e342054521e61b::t_527df48a6e62ee 28,104-107,128-129,257-270,272-273,275-278,496-497,529,531-534
+  s_89f49ab240cf09::t_aa1c45cff30102 95-97,100
+  s_e342054521e61b::t_06dfdad39a4d17 256
+  s_e342054521e61b::t_47c2ebe85a7617 19,29
+  s_e342054521e61b::t_5d27457e1b77da 466,468-470,474-475,495,498-501
+  s_e342054521e61b::t_147718d0dd4f80 63
+  s_e342054521e61b::t_e29c742f72432e 94,122,125
+  s_89f49ab240cf09::t_b92e9a59ab6ec8 126
+  s_e342054521e61b::t_2b910afe4e7f6a 467,471-473,476-480,484-490,493-494
+  s_89f49ab240cf09::t_338189df466f29 21-26
+  s_e342054521e61b::t_747bf85aefb7f9 110-111,140-150,166,168-171,173-174,194-195,197
+  s_e342054521e61b::t_7d51a55d07adb8 151-165,167,172,175-193,196,198
+  s_89f49ab240cf09::t_881007dbd45abf 222-226
+  s_e342054521e61b::t_b16ea1a30c7ea5 271,274
+  s_e342054521e61b::t_ff07a7b5401a98 530
+  s_89f49ab240cf09::t_ba2b186a8ab462 127
+  s_e342054521e61b::t_7e3c5a0b35b23e 440-448,458,461-465,503,535,538
+  s_89f49ab240cf09::t_1227edf08ec9da 450-452
+  s_e342054521e61b::t_518aaf036c289c 505-507,511-513,518-522,524-525,528,540
+  s_e342054521e61b::t_c84a1bb0dbd187 229,247,255
+  s_89f49ab240cf09::t_71e775d7773754 27
+  s_e342054521e61b::t_c8eaef51e0475b 20,124,136-139
+  s_e342054521e61b::t_c9a5f1549d2271 30-31
+  s_e342054521e61b::t_478754952619a3 230-243,245,248,250-254
+  s_e342054521e61b::t_a975aca55e16af 68-74
+  s_89f49ab240cf09::t_044c3bb3a45ed8 453-457
+  s_89f49ab240cf09::t_8724e088699f74 98-99,101-102
+  s_e342054521e61b::t_237ffa8360c94d 123
+  s_c48fae179ed712::t_fb9bf498d5e0b8 32-44,58-61,64-65,103,131-133,204-218,370-404,409,414-418,481-483,491-492,508-510,523
+antomnievo/example/ctxopt/ctxopt.py
+  s_89f49ab240cf09::t_f8369264f84882 115
+  s_89f49ab240cf09::t_9affcc5625dce1 117-118
+  s_e342054521e61b::t_2d0c9c51c4d1db 101-105,108,113-114
+  s_c48fae179ed712::t_fb9bf498d5e0b8 35,40,55-63,71-74,76,116,119-122,158
+antomnievo/example/ctxopt/ctxopt_map_elites.py
+  s_89f49ab240cf09::t_84b5288371f7b0 133-140,142-144
+  s_89f49ab240cf09::t_dc49c258525ee9 173-174
+  s_e342054521e61b::t_21ed127c95d8ab 154-159,162-163,168-169
+  s_89f49ab240cf09::t_7320d9e765bb50 109-113
+  s_89f49ab240cf09::t_f6d212890cf01b 43
+  s_89f49ab240cf09::t_7f226c51d5ba7a 170,172
+  s_e342054521e61b::t_134822aa8365fb 129-132
+  s_c48fae179ed712::t_fb9bf498d5e0b8 9-18,24-27,53,58,72-88,96-99,101,141,171,175-179,210,215
+antomnievo/system/ctxopt/ctxopt_system.py
+  s_89f49ab240cf09::t_547d363cfbb70b 699,702-703,706-708,713-714,717,734,736,751,755,758-759
+  s_e342054521e61b::t_242edde3dff866 267,467,477-479,519-520,718
+  s_e342054521e61b::t_be309efa2cdf13 579
+  s_89f49ab240cf09::t_dba79da19ba660 230-235
+  s_89f49ab240cf09::t_45b6605751568e 547-548
+  s_89f49ab240cf09::t_0bbc9406729f55 130-135,146,151-153,155-157
+  s_e342054521e61b::t_ebfdfecb963832 649
+  s_89f49ab240cf09::t_d5e34df0704ca9 117-124
+  s_e342054521e61b::t_58fbf918bc2106 570-578,580-604
+  s_e342054521e61b::t_b0af23a9ed6830 459
+  s_89f49ab240cf09::t_654f8ce4f11454 677-680,704-705,722-733,735,737-745,749,752-754,756-757,760-762,773
+  s_e342054521e61b::t_966e886f3b156f 1167-1176
+  s_e342054521e61b::t_c97e244d45fcc7 112,116,125-129,136-145,158-173
+  s_89f49ab240cf09::t_99b82983284685 147-150,154
+  s_e342054521e61b::t_bec2db299bf357 303-308
+  s_e342054521e61b::t_55ac72159bf45a 493
+  s_e342054521e61b::t_c9a084d3f90d82 110-111,113-115
+  s_c48fae179ed712::t_fb9bf498d5e0b8 60,236,370-371,374-380,440-443,494,501-506,517-518,667-676,681-698,700-701,719,746-748,750,763-771,775
+antomnievo/evolution_algorithm/features/__init__.py
+  s_89f49ab240cf09::t_07a9f10d2b7c7b 18,30
+antomnievo/evolution_algorithm/features/specs.py
+  s_89f49ab240cf09::t_9769f3cdffcb0f 133-166
+  s_89f49ab240cf09::t_f0c4c75071f547 289-291
+antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py
+  s_89f49ab240cf09::t_e85d61b7553d46 32-33,81-84,90-92
+  s_89f49ab240cf09::t_82142fda3f7492 63,68-71
+  s_89f49ab240cf09::t_64d4062bc025f9 67
+  s_89f49ab240cf09::t_18110564cc38d2 6-7,12,61-62,87
+  s_c48fae179ed712::t_fb9bf498d5e0b8 8-9,24-31,34-45,51-57,64-66,72-80
+tests/test_ctxopt.py
+  s_e342054521e61b::t_c9a084d3f90d82 871-876,879
+  s_e342054521e61b::t_f8ee645b601d9e 812-816,820-830,833-834
+  s_e342054521e61b::t_6ba39dbc2641d6 810-811,817-819,831-832,835-853
+  s_89f49ab240cf09::t_29fb21837e1bc4 93,101,103,105-106
+  s_e342054521e61b::t_71f2a31ff69f19 602-627
+  s_e342054521e61b::t_4e23331153cf5b 377-379,387-389,393-395,415-416,418,448-449,564-567,572,574-579,581
+  s_e342054521e61b::t_160e395cab2f2b 348-350,360,364
+  s_e342054521e61b::t_d43aefd4ad8aaf 441
+  s_e342054521e61b::t_8b293ab7efc3fc 650,750
+  s_89f49ab240cf09::t_15c8e65fee3a10 406,435
+  s_e342054521e61b::t_7d377ee02aa927 854-870,877-878,880-889
+  s_89f49ab240cf09::t_8fcd4c18fc6ff4 890-905
+  s_e342054521e61b::t_c7cb0af4fb575e 664-665,770-771
+  s_e342054521e61b::t_c5bfebea2730b7 906-933
+  s_89f49ab240cf09::t_3b0960735fae80 568-569
+  s_e342054521e61b::t_ba33ade1272e5e 553-556,560,562-563
+  s_89f49ab240cf09::t_fba081a8c82bb2 353,382,457,552,570
+  s_c48fae179ed712::t_fb9bf498d5e0b8 90-91,94,96-97,362,423-424,439-440,442-445,461-527,543-549,557-559,561
+antomnievo/system/langgraph/react_agent_system.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 131,133
+docs/quickstart.zh-CN.md
+  s_c48fae179ed712::t_fb9bf498d5e0b8 75-84
+antomnievo/example/text2sql/dp_text2sql.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 28,30
+antomnievo/optimizer/optimizer.py
+  s_c48fae179ed712::t_53b5cdfed5e4d2 914-916
+  s_c48fae179ed712::t_d10fff326fbfab 3,5,40-52,128-136,158-162,187,800-832,837-913,917-933,936,939-946
+tests/test_map_elites_selection.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 131-134,137,146-151,153-157,163,211,395,444-473
+antomnievo/common/config/ctxopt_overrides.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 3
+docs/quickstart.md
+  s_c48fae179ed712::t_fb9bf498d5e0b8 75-84
+antomnievo/example/rag/agentic_rag_internal.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 29,31
+tests/test_optimizer_scheduler.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 10,92-111,114-122,127-137,141,143-145,170-180,183-185,187-195,200-211,213-222
+  s_c48fae179ed712::t_0f8016a4d1c997 59-66,69-70,76-81,86
+  s_c48fae179ed712::t_95cffe1da3066c 30,35-37
+  s_c48fae179ed712::t_4847b84c990515 212
+  s_c48fae179ed712::t_76d221143dc456 181-182,186,196-199
+  s_c48fae179ed712::t_fd39169f15f9fc 123-126,138-140,142,146-169
+  s_c48fae179ed712::t_bed6321233dbc6 112-113
+  s_c48fae179ed712::t_b3fd1b158bad5e 41-43,45
+antomnievo/example/rag/rag_pipeline.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 53
+antomnievo/store/candidate_store.py
+  s_c48fae179ed712::t_18b304ce9519a1 658
+  s_c48fae179ed712::t_fb9bf498d5e0b8 190,193,205,647-657
+antomnievo/model/candidate_data.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 200-208
+antomnievo/example/appworld/appworld.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 30,32
+antomnievo/example/appworld/appworld_map_elites.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 87,89
+antomnievo/system/ctxopt/ctxopt_settings.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 3,27
+antomnievo/interface/candidate_store.py
+  s_c48fae179ed712::t_46ddd19ba423cb 262-263
+  s_c48fae179ed712::t_fb9bf498d5e0b8 245-248,254-261
+antomnievo/model/statistics.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 17-21
+tests/test_candidate_store.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 435-486
+antomnievo/example/text2sql/spider2snow_text2sql.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 28,30
+antomnievo/example/terminalbench/terminalbench.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 35,37
+antomnievo/example/text2sql/birdtest_text2sql.py
+  s_c48fae179ed712::t_fb9bf498d5e0b8 26,28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.4",
+  "base_commit_sha": "c046b7ce6b46bc0fb35dad132c8cf3ae6387303e",
+  "prompts": {},
+  "sessions": {
+    "s_89f49ab240cf09": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "3302df91-e776-4d03-8b5e-619a101604e7",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": null
+    },
+    "s_c48fae179ed712": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "afa50265-87cd-4f90-a48e-81eabd139f72",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": null
+    },
+    "s_e342054521e61b": {
+      "agent_id": {
+        "tool": "antcc",
+        "id": "2dc5bf85-45b3-4a73-984a-5343ae3f9b0d",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
