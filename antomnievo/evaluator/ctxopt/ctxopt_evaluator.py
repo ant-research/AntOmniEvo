@@ -29,27 +29,19 @@ cannot trade runtime for other metrics past half an hour per case. The score ask
 accurate, and free of pathological runtime.
 
 BILLING NOTE (mandated cost model — use these numbers, not intuitions):
-Input is billed per token as fresh x¥10/1M, cache-hit x¥1/1M, output x¥50/1M.
-- Record fields carry input_tokens INCLUSIVE of cached tokens; the dominant
-  term is how much of each request's prompt is a cache-rehit of the PREVIOUS
-  request's prompt. A stable growing prefix keeps the ratio HIGH, but the
-  actual level varies by run and material — measure a "norm" from the
-  cache_hit_ratio DISTRIBUTION of the run's own non-compacted cases
-  before calling any single ratio collapsed; do not assume a fixed norm.
-- ANY event that rewrites the prompt prefix (a compaction firing replaced
-  history with a summary, a strategy switch) destroys prefix-prefix
-  continuity: the NEXT request's prompt no longer matches the cache, so
-  its content is billed at the ¥10 fresh rate — a one-time de-caching per
-  firing PLUS the summary output billed at ¥50. Each compaction fire
-  costs (summary+kept+batch) x¥10 + summary_tokens x¥50, and saves only
-  the ¥1-class re-sends of the replaced span in the REMAINING turns.
-- If a record shows compact_calls >= 2 together with a
-  system.cache_hit_ratio well below that measured norm, the cost
-  blowout is attributable to re-compaction cache collapse, not material
-  size: check eval.reason, which names this mechanism explicitly.
-- Corollary: on batch-delivered material with few follow-up turns,
-  compaction is near-strictly cost-NEGATIVE. "Full material re-sent every
-  turn" is NOT waste when those re-sends are cache-hits.
+Input is billed per token at ¥10/1M and output at ¥50/1M. CACHE TOKENS ARE
+EXCLUDED FROM THE MODEL: every prompt token counts at the flat ¥10 input
+rate regardless of whether the provider served it from cache. Cache hit
+ratio is run-environment luck (server restarts wipe it; identical policies
+measure differently across runs — measured 1.11x vs 1.46x baseline for the
+IDENTICAL policy), so it is not an optimization signal: it never enters
+the score, the cost, or a feature axis. eval.cache_hit_ratio remains in
+the metrics map as a pure POST-HOC diagnostic.
+- What the money measures is deterministic given the policy: the total
+  prompt volume the policy forwards each turn. A compaction firing costs
+  the summary tokens it emits (x¥50 as output) plus the re-sent kept
+  material, and saves every later turn's full-price re-send of the spans
+  it dropped — push tokens out of the prompt or pay ¥10/M forwarding them.
 """
 
 # Default paths into the external agentbase checkout (same conventions as
@@ -63,13 +55,15 @@ _DEFAULT_CASES = os.path.join(
     _DEFAULT_AGENTBASE_ROOT, "local", "longbench-demo", "cases.d"
 )
 
-# Defaults matching the external evaluate.py.
-_DEFAULT_TOKEN_BUDGET = 302752  # GLM-5.1 198k window
+# Defaults matching the external evaluate.py. Fallback cost anchor window:
+# GLM-5.2 configured context window (matches the server-side should_compact
+# context_window_source=configured value the baselines actually ran with).
+_DEFAULT_TOKEN_BUDGET = 202752  # GLM-5.2 202752-token window
 _DEFAULT_COST_WEIGHT = 0.5
 _DEFAULT_TIME_WEIGHT = 0.25
-# Billing prices in yuan per 1M tokens: fresh input / cache-hit input / output.
+# Billing prices in yuan per 1M tokens: input (cache-inclusive; cache is NOT
+# priced separately — see the module BILLING NOTE) / output.
 _PRICE_INPUT = 10.0
-_PRICE_CACHE_READ = 1.0
 _PRICE_OUTPUT = 50.0
 # Splits metadata carrying the official baseline per-case wall time: the
 # time anchor is complexity-invariant by construction (each case is
@@ -106,13 +100,12 @@ class ContextOptEvaluator(Evaluator):
         cost_baseline_mode: str = "absolute",
         # Absolute-mode zero line: at/after this spend the accurate answer
         # scores 0; below it the cost penalty rises linearly from zero.
-        absolute_over_line_yuan: float = 30.0,
+        absolute_over_line_yuan: float = 120.0,
         time_start_seconds: float = 900.0,   # absolute time guard: below this
         # everything is free (measured normal-policy spread: 12-615s across
         # all 57 val cases); at/after time_zero_seconds the answer zeroes.
         time_zero_seconds: float = 1800.0,
         price_input: float = _PRICE_INPUT,
-        price_cache_read: float = _PRICE_CACHE_READ,
         price_output: float = _PRICE_OUTPUT,
         time_weight: float = _DEFAULT_TIME_WEIGHT,
         splits_dir: str = _DEFAULT_SPLITS_DIR,
@@ -135,10 +128,10 @@ class ContextOptEvaluator(Evaluator):
         self.time_start_seconds = time_start_seconds
         self.time_zero_seconds = time_zero_seconds
         # Billing prices (yuan per 1M tokens). Cost is scored in MONEY, not
-        # raw token counts: output is 5x as expensive as fresh input, and a
-        # cache hit is 10x cheaper, so the score reflects the real bill.
+        # raw token counts: output is 5x as expensive as input. Cache tokens
+        # carry NO separate price — every prompt token bills at price_input
+        # (see the module BILLING NOTE for why cache is excluded).
         self.price_input = price_input
-        self.price_cache_read = price_cache_read
         self.price_output = price_output
         # TIME term: same through-zero linear shape as cost, anchored at
         # THIS case's official baseline wall time from the split metadata.
@@ -208,22 +201,21 @@ class ContextOptEvaluator(Evaluator):
         self, input_tokens: int | float, output_tokens: int | float,
         cache_read_tokens: int | float,
     ) -> float:
-        """Real monetary cost of one rollout, in yuan:
-        ((fresh_input x P_in) + (cache_hit x P_cache) + output x P_out) / 1M.
+        """Monetary cost of one rollout, in yuan:
+        (input x P_in + output x P_out) / 1M.
 
-        Provider usage reports input_tokens (prompt_tokens) INCLUSIVE of
-        cached tokens — normalize_usage keeps them part-of-whole. Bill the
-        cached portion once at the cache rate and only the REMAINDER at the
-        fresh-input rate, mirroring the real bill; otherwise every cached
-        token is charged P_in + P_cache (~11x), erasing the intended
-        "cache reuse is cheap" signal the compaction axis depends on."""
-        cache_read_tokens = min(cache_read_tokens, input_tokens) if input_tokens else cache_read_tokens
-        fresh_input = max(0, input_tokens - cache_read_tokens)
-        return (
-            fresh_input * self.price_input
-            + cache_read_tokens * self.price_cache_read
-            + output_tokens * self.price_output
-        ) / 1_000_000
+        Cache tokens are EXCLUDED from the model by design: the cache hit
+        ratio is run-environment luck (server restarts wipe it; the SAME
+        policy measures differently across runs), not a property of the
+        policy, so rewarding it would make the fitness and the MAP-Elites
+        cost band track cache state instead of strategy quality. Every
+        prompt token bills flat at P_in — the money is deterministic given
+        the policy: it measures only how much prompt volume the policy
+        forwards and how much it emits. ``cache_read_tokens`` is accepted
+        (callers' usage records carry it) and ignored; the
+        eval.cache_hit_ratio diagnostic is reported separately and never
+        enters this formula."""
+        return (input_tokens * self.price_input + output_tokens * self.price_output) / 1_000_000
 
     @property
     def cost_budget_yuan(self) -> float:
@@ -375,15 +367,55 @@ class ContextOptEvaluator(Evaluator):
         )
         return results
 
+    def _failure_charge(self, eval_path: str, data_id: str) -> tuple[float, str]:
+        """Money to bill a case that produced no gradeable result.
+
+        Failure must not be free on the cost axis — the score side already
+        zeroes it, but skipping the money would make a crash-prone policy look
+        ARTIFICIALLY cheap (and in MAP-Elites, cheap survives). Bill:
+
+          1. actual partial usage from the sibling rollout.json when the SSE
+             stream carried at least one end frame (mid-mortem crash), else
+          2. the SAME per-case anchor the penalty path uses for this case
+             (official baseline in relative mode, the absolute line's
+             base in absolute mode) — a floor for never-metered spend,
+             never less than what the deployment baseline would burn.
+        """
+        rollout_path = os.path.join(os.path.dirname(eval_path), "rollout.json")
+        try:
+            with open(rollout_path, encoding="utf-8") as f:
+                rollout = json.load(f) or {}
+            if rollout.get("input_tokens"):
+                charge = self.cost_in_yuan(
+                    rollout["input_tokens"],
+                    rollout.get("output_tokens") or 0,
+                    rollout.get("cache_read_input_tokens") or 0,
+                )
+                return charge, "billed metered usage from partial rollout"
+        except (OSError, ValueError):
+            pass
+        if self.cost_baseline_mode == "relative":
+            charge = self.baseline_cost_yuan(data_id) or self.cost_budget_yuan
+            return charge, "no metered usage; billed the official baseline anchor"
+        return (
+            self.absolute_over_line_yuan / max(self.over_ratio, 1e-9),
+            "no metered usage; billed the absolute over-line anchor",
+        )
+
     def _read_evaluation(self, eval_path: str, data_id: str) -> EvaluationResult:
         """Convert one evaluation.json written by evaluate.py into an EvaluationResult."""
         if not os.path.isfile(eval_path):
             logger.warning("evaluation.json not found for %s at %s", data_id, eval_path)
+            charge, note = self._failure_charge(eval_path, data_id)
             return EvaluationResult(
                 data_id=data_id,
                 metric_name="ctxopt_weighted",
                 score=0.0,
-                reason="evaluation_file_missing",
+                reason=f"evaluation_file_missing; {note} (¥{charge:.2f})",
+                # accuracy 0 keeps the FULL case set as the denominator for
+                # eval.accuracy (a missing case is wrong, not absent) and
+                # cost_yuan keeps the money in the aggregates.
+                metrics={"eval.accuracy": 0.0, "eval.cost_yuan": float(charge)},
             )
 
         with open(eval_path, encoding="utf-8") as f:
@@ -446,7 +478,9 @@ class ContextOptEvaluator(Evaluator):
             # Killed by generate.py's case watchdog (mirrors time_zero_seconds):
             # the record is complete and deliberately zero-scored with an
             # explicit timeout reason — distinguishes "hanged/zombie case"
-            # from "answered wrong".
+            # from "answered wrong". The burned money still rides along
+            # (cost was metered before the kill) and accuracy joins the
+            # full-denominator convention: timed out means wrong.
             reason = f"{case_timeout}: case wall-clock exceeded the hard cap, terminated by watchdog, scored 0"
             return EvaluationResult(
                 data_id=data_id,
@@ -454,6 +488,8 @@ class ContextOptEvaluator(Evaluator):
                 score=0.0,
                 reason=reason,
                 metrics={"eval.case_timeout": 1.0,
+                         "eval.accuracy": 0.0,
+                         "eval.cost_yuan": cost_yuan,
                          **({"eval.elapsed_seconds": float(elapsed_seconds)} if elapsed_seconds else {})},
             )
         time_pen = 0.0
@@ -469,22 +505,12 @@ class ContextOptEvaluator(Evaluator):
         compact_calls = compaction.get("compact_calls")
         if compact_calls is not None:
             metrics["eval.compact_calls"] = float(compact_calls)
-        # Cache economics attribution: with the stable-growing-prefix
-        # delivery pattern a healthy run hits ~90%; a collapse pinpoints
-        # prefix-rewriting events (compaction fires) as the cost driver.
+        # Cache hit ratio is a POST-HOC diagnostic ONLY: it never enters the
+        # score, the cost, or a feature axis (see the module BILLING NOTE —
+        # cache state is run luck, not policy property).
         cache_ratio = (cache_read_tokens / input_tokens) if input_tokens else None
         if cache_ratio is not None:
             metrics["eval.cache_hit_ratio"] = cache_ratio
-        cache_note = (
-            f"cache_hit_ratio={cache_ratio:.0%}" if cache_ratio is not None else ""
-        )
-        collapse_note = ""
-        if compact_calls and compact_calls >= 2 and cache_ratio is not None and cache_ratio < 0.5:
-            collapse_note = (
-                f", {compact_calls:.0f} compactions collapsed the prompt cache "
-                f"(re-sends billed at ¥{self.price_input:g} fresh instead of "
-                f"¥{self.price_cache_read:g} cached)"
-            )
 
         # The reason must explain the FULL score, not just accuracy: the
         # script's `reason` only says why the answer was judged right/wrong;
@@ -494,9 +520,7 @@ class ContextOptEvaluator(Evaluator):
         # money from them starves exactly the proposals that need it.
         bill_note = (
             f"cost ¥{cost_yuan:.2f} = in {input_tokens} x¥{self.price_input:g} "
-            f"+ cache_hit {cache_read_tokens} x¥{self.price_cache_read:g} "
-            f"+ out {output_tokens} x¥{self.price_output:g} (per 1M)"
-            f"{f', {cache_note}' if cache_note else ''}{collapse_note}, "
+            f"+ out {output_tokens} x¥{self.price_output:g} (per 1M, cache excluded), "
             f"x{cost_ratio:.2f} of ¥{cost_baseline:.4g} baseline, penalty={penalty:.3f}"
         )
         accuracy_reason = (data.get("reason") or "no_reason").strip()

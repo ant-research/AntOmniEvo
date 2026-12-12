@@ -128,11 +128,13 @@ def test_elite_per_cell_keeps_top_k(tmp_path):
 
 
 def test_range_cache_converges_to_live_population(tmp_path):
-    """Bounds shrink toward the live population instead of fossilizing dead
-    outliers: a 400s outlier retired -> the latency bound follows down."""
+    """Adaptive bounds follow the undominated survivors only: a DOMINATED
+    outlier (lower score, higher latency) never stretches the range at all —
+    it is Pareto-dropped before range resolution, so one infra-wipeout run
+    cannot collapse the whole binning (the 2026-12-12 ¥40/case incident)."""
     store = LocalCandidateStore(str(tmp_path), cleanup_unavailable=False)
     fast = _make_candidate(store, 0.9, 100, latency=100.0)
-    slow = _make_candidate(store, 0.5, 5_000, latency=400.0)
+    slow = _make_candidate(store, 0.5, 5_000, latency=400.0)  # dominated by fast
     features = [
         FeatureSpec(name="score", bins=3, value_range=(0.0, 1.0), scale="linear"),
         FeatureSpec(name="system.tokens", bins=3, value_range=(0.0, 12_000.0), scale="linear"),
@@ -141,21 +143,24 @@ def test_range_cache_converges_to_live_population(tmp_path):
     ]
     algorithm = MapElitesEvolutionAlgorithm(store, features=features, seed=1)
 
-    algorithm.eliminate()
+    eliminated = algorithm.eliminate()
+    # The dominated outlier is retired at the door...
+    assert [cid for cid, _ in eliminated] == [slow]
+    assert "dominated (pre-binning Pareto)" in eliminated[0][1]
+    # ...therefore the live bound NEVER saw its 400s: survivors span 100s only
+    # (resolve_range pads a single-point observation to a value-based margin).
     cached_lo, cached_hi = algorithm._range_cache["system.latency"]
-    assert cached_hi == 430.0  # 400 + 10% margin (300 span * 0.1)
-    assert cached_lo == 70.0   # 100 - 10% margin
+    assert cached_lo == 100.0   # single survivor: min == max == 100
+    assert cached_hi == 110.0  # value + 10% margin, NOT 400/430
 
-    # Retire the slow outlier (eliminate() early-returns on a single
-    # candidate, so bring in a second one to trigger range resolution);
-    # the bound must converge to the live population around 100-110s.
-    store.retire(slow)
-    _make_candidate(store, 0.8, 200, latency=110.0)
+    # A high-scorer that is NOT dominated still widens the bound normally.
+    second = _make_candidate(store, 0.95, 200, latency=110.0)
     algorithm.eliminate()
     cached_lo, cached_hi = algorithm._range_cache["system.latency"]
     assert cached_lo == 99.0   # 100 - 10% margin (10 span * 0.1)
     assert cached_hi == 111.0  # 110 + 10% margin
     assert store.get_meta(fast).state == "pending"
+    assert store.get_meta(second).state == "pending"
 
 
 def test_eliminate_keeps_one_elite_per_cell(tmp_path):
@@ -203,7 +208,7 @@ def test_pareto_filter_drops_dominated_cell_elite(tmp_path):
     eliminated = algorithm.eliminate()
 
     assert [cid for cid, _ in eliminated] == [dominated]
-    assert "dominated cell elite" in eliminated[0][1]
+    assert "dominated (pre-binning Pareto)" in eliminated[0][1]
     assert store.get_meta(high_score_high_latency).state == "pending"
     assert store.get_meta(low_score_low_latency).state == "pending"
     assert store.get_meta(dominated).state == "unavailable"
@@ -387,7 +392,7 @@ def test_pareto_filter_uses_declared_descriptor_direction(tmp_path):
     eliminated = algorithm.eliminate()
 
     assert [cid for cid, _ in eliminated] == [dominated]
-    assert "dominated cell elite" in eliminated[0][1]
+    assert "dominated (pre-binning Pareto)" in eliminated[0][1]
     assert store.get_meta(cheap).state == "pending"
 
 
@@ -436,3 +441,33 @@ def test_nongrid_spec_joins_pareto_filter_but_not_grid(tmp_path):
     assert [cid for cid, _ in eliminated] == [inaccurate]
     assert algorithm.feature_dimensions == ["eval.cost_yuan"]
     assert store.get_meta(accurate).state == "pending"
+
+
+def test_quality_gate_retires_zero_measurements_before_pareto(tmp_path):
+    """A broken measurement (zero cost or zero accuracy across a full set)
+    is retired BEFORE Pareto/binning — a ¥0 phantom is unbeatable on the
+    cost axis, so waiting for Pareto would never remove it."""
+    store = LocalCandidateStore(str(tmp_path), cleanup_unavailable=False)
+    # A strictly better real candidate keeps the zero measurements off the
+    # global-best protection (eliminate() never retires the global best).
+    healthy = _make_cost_candidate(store, 1.0, 2.0)
+    phantom = _make_cost_candidate(store, 0.9, 0.0)  # "cheapest ever", all zero
+    zero_acc = _make_cost_candidate(store, 0.5, 3.0)  # real cost...
+    store.update_summary_metrics(  # ...but measured accuracy of zero
+        zero_acc, {"eval.accuracy": 0.0},
+    )
+    features = _features() + [
+        FeatureSpec(name="eval.cost_yuan", bins=3, scale="linear", higher_is_better=False),
+        FeatureSpec(name="eval.accuracy", bins=3, scale="linear"),
+    ]
+    algorithm = MapElitesEvolutionAlgorithm(store, features=features, seed=1)
+
+    eliminated = algorithm.eliminate()
+
+    ids = [cid for cid, _ in eliminated]
+    reasons = {cid: reason for cid, reason in eliminated}
+    assert sorted(ids) == sorted([phantom, zero_acc])
+    assert "quality gate (zero measurement)" in reasons[phantom]
+    assert "quality gate (zero measurement)" in reasons[zero_acc]
+    assert store.get_meta(healthy).state == "pending"
+    assert store.get_meta(phantom).state == "unavailable"

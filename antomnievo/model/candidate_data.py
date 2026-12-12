@@ -197,6 +197,15 @@ class CandidateMeta(BaseModel):
         ),
     )
     generation: int = Field(default=0, description="Evolution generation number (root = 0)")
+    source_artifacts_dir: str = Field(
+        default="",
+        description=(
+            "Normalized absolute path of the initial-artifacts directory this ROOT was seeded "
+            "from (empty for children and roots created without one). For multi-root runs this "
+            "is the disk-side key for idempotent resume: a requested dir that already has a "
+            "root is never seeded twice."
+        ),
+    )
     reflection_depth: int = Field(
         default=0,
         description=(

@@ -26,9 +26,9 @@ from antomnievo.proposer.claude_code_proposer import ClaudeCodeProposer
 from antomnievo.store.candidate_store import LocalCandidateStore
 from antomnievo.system.langgraph.react_agent_system import ReactAgentSystem
 
-# antchat creds (api_keys + base_url) live in <repo>/config/config.yaml (gitignored).
+# antchat creds (api_keys + base_url) live in <repo>/config-local/config.yaml (gitignored).
 _CONFIG_FILE = os.path.normpath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config-local", "config.yaml")
 )
 with open(_CONFIG_FILE, encoding="utf-8") as _f:
     _antchat_cfg = yaml.safe_load(_f)

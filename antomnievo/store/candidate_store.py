@@ -187,8 +187,10 @@ class LocalCandidateStore(CandidateStore):
 
     def create_root(self, state: CandidateState = "unavailable", initial_artifacts_dir: str | None = None) -> CandidateMeta:
         candidate_id = _gen_candidate_id()
+        source_artifacts_dir = ""
         if initial_artifacts_dir:
             shutil.copytree(initial_artifacts_dir, self.artifact_dir(candidate_id))
+            source_artifacts_dir = os.path.normpath(os.path.abspath(initial_artifacts_dir))
         else:
             os.makedirs(self.artifact_dir(candidate_id), exist_ok=True)
         self._init_candidate_data_dirs(candidate_id)
@@ -200,6 +202,7 @@ class LocalCandidateStore(CandidateStore):
             created_at=datetime.now(),
             generation=0,
             state=state,
+            source_artifacts_dir=source_artifacts_dir,
         )
         self.save_meta(candidate_id, meta)
         summary = CandidateSummary(candidate_id=candidate_id)
@@ -640,6 +643,18 @@ class LocalCandidateStore(CandidateStore):
 
     def get_pool_by_state(self, *states: "CandidateState") -> list[CandidateMeta]:
         return [m for m in self._meta_cache.values() if m.state in states]
+
+    def get_root_meta_list(self) -> list[CandidateMeta]:
+        """All root candidates (parent_id is None), oldest first.
+
+        State is deliberately NOT part of the filter: roots pass through
+        'unavailable' (pre-baseline) and can also be retired, so state-based
+        detection would miss exactly the crash-resume cases multi-root resume
+        needs to see. Lineage (parent_id) is the only stable root marker.
+        """
+        roots = [m for m in self._meta_cache.values() if m.parent_id is None]
+        roots.sort(key=lambda m: m.created_at)
+        return roots
 
     def reset_evolving_to_pending(self) -> list[str]:
         reset_ids: list[str] = []

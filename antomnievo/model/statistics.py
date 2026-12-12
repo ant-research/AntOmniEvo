@@ -14,8 +14,11 @@ class OptimizationStatistics(BaseModel):
     file lightweight.
     """
 
-    root_candidate_id: str = Field(default="", description="Root candidate ID")
-    baseline_avg_score: float = Field(default=0.0, description="Root candidate's baseline avg score")
+    root_candidate_id: str = Field(default="", description="Root candidate ID (for multi-root runs: the FIRST root, kept singular for resume-gate and old-workspace compatibility)")
+    baseline_avg_score: float = Field(default=0.0, description="Root candidate's baseline avg score (for multi-root runs: the FIRST root's)")
+    root_candidate_ids: list[str] = Field(default_factory=list, description="All root candidate IDs in creation order (multi-root runs; baseline completed only)")
+    baseline_avg_scores: list[float] = Field(default_factory=list, description="Per-root baseline averages, parallel to root_candidate_ids")
+    initial_artifacts_dirs: list[str] = Field(default_factory=list, description="Initial artifact dirs requested for this run, in creation order")
     best_candidate_id: str = Field(default="", description="Current best candidate ID")
     best_avg_score: float = Field(default=0.0, description="Current best avg score")
     current_iteration: int = Field(default=0, description="Current iteration (slot occupation) number")

@@ -72,6 +72,16 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
+### 多初始点(multi-root)
+
+`initial_artifacts_dir` 传**目录列表**时,优化器会**每个目录建一个 root**,各自先跑一遍 val 基线、以独立血统进入候选池:
+
+```python
+initial_artifacts_dir=["tasks/myagent-base", "tasks/myagent-alt"]
+```
+
+播种对 resume 幂等:请求目录与已有 root 按**规范化绝对路径**(`CandidateMeta.source_artifacts_dir`)匹配,已种过的目录绝不重复建 root;基线被崩溃中断的 root 会**补跑基线**而不是重建。`root_candidate_id`/`baseline_avg_score` 保持指向第一个 root(旧 workspace 兼容),逐 root 的完整列表在 `statistics.root_candidate_ids` / `baseline_avg_scores`。
+
 `example/` 里的脚本各自依赖外部运行时和数据集(如 `terminalbench2`、`appworld`、`birdtest` 等另外的代码仓),**开箱不能直接跑**;它们用来学结构,不是复刻环境,忽略其中硬编码路径即可。
 
 ## 让 agent 来搭建(可选)

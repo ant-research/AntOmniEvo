@@ -32,12 +32,12 @@ from antomnievo.proposer.pi_coding_agent_proposer import PiCodingAgentProposer
 from antomnievo.store.candidate_store import LocalCandidateStore
 from antomnievo.system.ctxopt.ctxopt_system import ContextOptSystem
 
-# antchat creds (api_keys + base_url) live in <repo>/config/config.yaml
+# antchat creds (api_keys + base_url) live in <repo>/config-local/config.yaml
 # (gitignored); the ctxopt section only carries traffic knobs (train_limit,
 # val_limit, batch_size, generate_concurrency, eval_workers). Platform
 # identity lives in the external scripts' own CLI defaults.
 _CONFIG_FILE = os.path.normpath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config-local", "config.yaml")
 )
 with open(_CONFIG_FILE, encoding="utf-8") as _f:
     _cfg = apply_ctxopt_env_overrides(yaml.safe_load(_f))
@@ -52,6 +52,15 @@ INITIAL_ARTIFACTS_DIR = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "tasks", "ctxopt-base")
 )
 
+# Multi-root surface (same semantics as ctxopt_map_elites.py): a list in
+# ctxopt.initial_artifacts_dirs yields one root PER DIR; absent key / bare
+# string falls back to the single default root above.
+INITIAL_ARTIFACTS_DIRS = (
+    [CTXOPT_CFG["initial_artifacts_dirs"]]
+    if isinstance(CTXOPT_CFG.get("initial_artifacts_dirs"), str)
+    else list(CTXOPT_CFG.get("initial_artifacts_dirs") or []) or INITIAL_ARTIFACTS_DIR
+)
+
 
 async def main():
     """Main function."""
@@ -59,7 +68,12 @@ async def main():
     logger.info("Starting Context-Strategy Auto-Optimizer")
 
     # ── Dataset ──────────────────────────────────────────────────────────
+    # ctxopt.splits_dir picks the split flavor (same semantics as
+    # ctxopt_map_elites.py): "random" mixes difficulty within every train
+    # batch; the loader default is sorted.
+    splits_dir = CTXOPT_CFG.get("splits_dir")
     train_dataset, val_dataset = load_ctxopt_split(
+        splits_dir=splits_dir,
         compact_smoke=bool(CTXOPT_CFG.get("compact_smoke", False)),
     )
     logger.info(f"Dataset: train={len(train_dataset)}, val={len(val_dataset)}")
@@ -99,10 +113,13 @@ async def main():
         time_start_seconds=time_start,
         time_zero_seconds=time_zero,
         # "absolute": one uniform yuan line for every case; the line itself
-        #             is ctxopt.cost_over_line_yuan (default ¥30).
+        #             is ctxopt.cost_over_line_yuan (default ¥120).
         # "relative": per-case over-line vs that case's official baseline.
         cost_baseline_mode=str(CTXOPT_CFG.get("cost_baseline_mode", "absolute")),
-        absolute_over_line_yuan=float(CTXOPT_CFG.get("cost_over_line_yuan", 30.0)),
+        absolute_over_line_yuan=float(CTXOPT_CFG.get("cost_over_line_yuan", 120.0)),
+        # per-case baseline metadata follows the same split dir the runtime
+        # draws cases from; unset keeps the evaluator's own default.
+        **({"splits_dir": splits_dir} if splits_dir else {}),
     )
 
     proposer = PiCodingAgentProposer(
@@ -138,7 +155,7 @@ async def main():
         num_proposals=2,
         max_reflection_iterations=2,
         min_improvement_per_batch=3.0,
-        initial_artifacts_dir=INITIAL_ARTIFACTS_DIR,
+        initial_artifacts_dir=INITIAL_ARTIFACTS_DIRS,
     )
 
     # ── Run ──────────────────────────────────────────────────────────────

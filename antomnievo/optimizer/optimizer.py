@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import os
 import time
+from collections import Counter
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 
@@ -34,6 +36,19 @@ from antomnievo.model.metrics import (
 from antomnievo.model.system_result import SystemResult
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_initial_artifacts_dirs(initial_artifacts_dir: "str | list[str] | None") -> list[str]:
+    """Coerce the constructor's ``initial_artifacts_dir`` into a list of
+    normalized absolute paths (one per root to seed). A bare string keeps the
+    legacy single-root behavior (list of one); None means "no artifact
+    template" (an empty-artifact root is seeded on a fresh run)."""
+    if initial_artifacts_dir is None:
+        return []
+    if isinstance(initial_artifacts_dir, str):
+        initial_artifacts_dir = [initial_artifacts_dir]
+    return [os.path.normpath(os.path.abspath(d)) for d in initial_artifacts_dir]
+
 
 class Optimizer:
     """Evolutionary optimization loop for agent tunable-artifact improvement.
@@ -111,7 +126,15 @@ class Optimizer:
                 additional reflection-mode children chained off the previous failure.
                 The best-scoring reflection child that beats the original parent on the
                 batch is then forwarded to validation. 0 disables the feature.
-            min_improvement_per_batch: Required absolute batch score improvement
+                initial_artifacts_dir: Local artifact dir(s) to seed root candidate(s)
+                from (copytree). A str keeps the legacy single-root behavior; a
+                list creates ONE ROOT PER DIR, each getting its own val baseline
+                at startup (multi-root). None seeds one empty-artifact root on a
+                fresh run. Resume is idempotent: requested dirs are matched
+                against existing roots by absolute path, so already-seeded dirs
+                are never duplicated, and a root whose baseline was interrupted
+                by a crash gets it backfilled.
+        min_improvement_per_batch: Required absolute batch score improvement
                 (``new_sum - old_sum``) to accept a child without entering the mara
                 chain. 0.0 keeps the legacy "any positive delta" behavior.
             perfect_score_threshold: Score at or above which a run/candidate counts
@@ -140,6 +163,11 @@ class Optimizer:
         self.min_improvement_per_batch = min_improvement_per_batch
         self.perfect_score_threshold = float(perfect_score_threshold)
         self.initial_artifacts_dir = initial_artifacts_dir
+        # Multi-root surface: a list yields one root PER DIR; a bare str keeps
+        # the legacy single-root behavior. Normalized to absolute paths so
+        # crash-resume matches requested dirs against on-disk roots
+        # (CandidateMeta.source_artifacts_dir) by identity, not spelling.
+        self._initial_artifacts_dirs = _normalize_initial_artifacts_dirs(initial_artifacts_dir)
         self.metric_specs = dict(metric_specs or {})
 
         candidate_store.append_parameters({
@@ -165,6 +193,7 @@ class Optimizer:
             "val_inst_ids": [inst.id for inst in val_dataset],
             "workspace_dir": candidate_store.workspace_dir,
             "initial_artifacts_dir": initial_artifacts_dir,
+            "initial_artifacts_dirs": self._initial_artifacts_dirs,
             "metric_specs": {
                 name: spec.model_dump() for name, spec in self.metric_specs.items()
             },
@@ -788,41 +817,153 @@ class Optimizer:
 
     # ── main loop ────────────────────────────────────────────────────
 
+    def _root_needs_baseline(self, meta: CandidateMeta) -> bool:
+        """A root whose val baseline has not completed yet (crash between
+        create_root and the end of _evaluate_first). Detected via
+        last_evaluated_at: root candidates only leave 'unavailable' after
+        their baseline summary is written."""
+        summary = self.candidate_store.get_summary(meta.candidate_id)
+        return summary is None or summary.last_evaluated_at is None
+
+    async def _bootstrap_roots(self) -> None:
+        """Seed root candidate(s) idempotently, then stamp statistics.
+
+        Multi-root: one root per entry in ``_initial_artifacts_dirs``, each
+        with its own val baseline. Disk is the source of truth for resume:
+
+        - Requested dirs are matched against existing roots by
+          ``CandidateMeta.source_artifacts_dir`` (absolute path); matched
+          roots are never re-seeded, unmatched dirs each create one new root.
+        - A root that exists on disk without a completed baseline gets its
+          baseline backfilled here instead of being duplicated.
+        - Legacy single-root workspaces (root created before
+          source_artifacts_dir was stamped) keep their old resume semantics:
+          the first existing root is assumed to own ``expected[0]``.
+        - Bare fallback: a fresh run with no requested dirs seeds one
+          empty-artifact root (pre-change behavior).
+        """
+        existing_roots = self.candidate_store.get_root_meta_list()
+        has_checkpoint = bool(self.statistics and self.statistics.root_candidate_id)
+        resume = has_checkpoint or bool(existing_roots)
+        if resume:
+            logger.info(
+                "Resuming from checkpoint"
+                + (f" ({len(existing_roots)} existing root(s))" if existing_roots else "")
+            )
+            # Refresh budget caps on resume too — a workspace started under one
+            # budget can be resumed with another, and max_rollouts/max_system_runs
+            # may have been added to an old statistics.json that didn't carry them.
+        else:
+            logger.info(f"Starting from scratch, creating {len(self._initial_artifacts_dirs) or 1} root candidate(s)")
+        # max_iterations / max_rollouts / max_system_runs mirror budget.* for stats-file back-compat.
+        self.statistics.max_iterations = (self.budget.max_iterations or 0) if self.budget else 0
+        self.statistics.max_rollouts = (self.budget.max_rollouts or 0) if self.budget else 0
+        self.statistics.max_system_runs = (self.budget.max_system_runs or 0) if self.budget else 0
+        if not resume:
+            self.statistics.initial_artifacts_dirs = list(self._initial_artifacts_dirs)
+
+        if self.budget and self.budget.max_system_runs and len(self._initial_artifacts_dirs) * len(self.val_dataset) > self.budget.max_system_runs:
+            logger.warning(
+                f"Root baselines alone need {len(self._initial_artifacts_dirs)} x {len(self.val_dataset)}"
+                f" = {len(self._initial_artifacts_dirs) * len(self.val_dataset)} system runs,"
+                f" exceeding max_system_runs={self.budget.max_system_runs} — the loop will stop at the first budget check."
+            )
+
+        # Which requested dirs still need a NEW root? Consume matches from
+        # existing roots (newest roots first is fine — identity, not order,
+        # is what matters); the legacy positional rule then lets an
+        # un-stamped first root own expected[0] on old workspaces.
+        remaining = Counter(self._initial_artifacts_dirs)
+        stamped = [m for m in existing_roots if m.source_artifacts_dir]
+        for meta in stamped:
+            if remaining.get(meta.source_artifacts_dir, 0) > 0:
+                remaining[meta.source_artifacts_dir] -= 1
+        legacy_unstamped = [m for m in existing_roots if not m.source_artifacts_dir]
+        if legacy_unstamped and self._initial_artifacts_dirs and not self.statistics.initial_artifacts_dirs:
+            # Pre-multi-root workspace: do not duplicate its root on resume,
+            # but extra requested dirs still get seeded.
+            first = self._initial_artifacts_dirs[0]
+            if remaining.get(first, 0) > 0:
+                remaining[first] -= 1
+        need_dirs: list[str] = []
+        for d, n in remaining.items():
+            need_dirs.extend([d] * n)
+        seed_bare = not existing_roots and not self._initial_artifacts_dirs
+
+        # 1) Backfill baselines of existing roots that never finished theirs.
+        for meta in [m for m in existing_roots if self._root_needs_baseline(m)]:
+            logger.info(f"Evaluating root candidate baseline: {meta.candidate_id} (backfill)")
+            await self._seed_one_root(meta.candidate_id)
+
+        # 2) Create + evaluate the missing roots, one per still-unclaimed dir.
+        for d in need_dirs:
+            root_meta = self.candidate_store.create_root(initial_artifacts_dir=d)
+            logger.info(f"Evaluating root candidate baseline: {root_meta.candidate_id}")
+            await self._seed_one_root(root_meta.candidate_id)
+        if seed_bare:
+            root_meta = self.candidate_store.create_root(initial_artifacts_dir=None)
+            logger.info(f"Evaluating root candidate baseline: {root_meta.candidate_id}")
+            await self._seed_one_root(root_meta.candidate_id)
+
+        # 3) Stamp singular aliases + accounts once, from the plural lists.
+        if self.statistics.root_candidate_ids and not self.statistics.root_candidate_id:
+            self.statistics.root_candidate_id = self.statistics.root_candidate_ids[0]
+            self.statistics.baseline_avg_score = self.statistics.baseline_avg_scores[0]
+        best_baseline = -1.0
+        best_root = ""
+        for root_id, baseline in zip(self.statistics.root_candidate_ids, self.statistics.baseline_avg_scores, strict=False):
+            if baseline > best_baseline:
+                best_baseline, best_root = baseline, root_id
+        if best_root and best_baseline > self.statistics.best_avg_score:
+            # best_* are live "current best" fields — seed them at the
+            # strongest root, not the first (they get overwritten by the
+            # acceptance logic every iteration after this).
+            self.statistics.best_candidate_id = best_root
+            self.statistics.best_avg_score = best_baseline
+        if not self.statistics.avg_score_history and self.statistics.baseline_avg_scores:
+            # history's semantic is "best avg score after each iteration";
+            # seed exactly one entry so 0 iterations == 1 point.
+            self.statistics.avg_score_history = [max(self.statistics.baseline_avg_scores)]
+        if not resume:
+            pool_size = len(self.candidate_store.get_pool_by_state("pending", "evolving"))
+            self.statistics.current_population_size = pool_size or 1
+        self.statistics.total_candidates_created += len(need_dirs) + int(seed_bare)
+        self.statistics.last_updated_at = datetime.now()
+        self.candidate_store.save_statistics(self.statistics)
+
+        # Seed roots compete under the same elimination rules as everyone else.
+        self.ea.eliminate()
+
+    async def _seed_one_root(self, root_id: str) -> None:
+        """Run one root's val baseline and record the result incrementally.
+
+        Statistics are stamped + flushed per root so a crash mid-loop resumes
+        from exactly the roots that finished."""
+        baseline_eval_list = await self._evaluate_first(root_id)
+        baseline_score_list = [eval_result.score for eval_result in baseline_eval_list]
+        baseline_avg = sum(baseline_score_list) / len(baseline_score_list) if baseline_score_list else 0.0
+        self.candidate_store.update_summary_scores(root_id, baseline_eval_list)
+        self.candidate_store.set_state(root_id, "pending")
+        if root_id not in self.statistics.root_candidate_ids:
+            self.statistics.root_candidate_ids.append(root_id)
+            self.statistics.baseline_avg_scores.append(baseline_avg)
+        else:
+            idx = self.statistics.root_candidate_ids.index(root_id)
+            self.statistics.baseline_avg_scores[idx] = baseline_avg
+        if not self.statistics.root_candidate_id:
+            self.statistics.root_candidate_id = root_id
+            self.statistics.baseline_avg_score = baseline_avg
+        if not self.statistics.best_candidate_id:
+            self.statistics.best_candidate_id = root_id
+            self.statistics.best_avg_score = baseline_avg
+        self.statistics.last_updated_at = datetime.now()
+        self.candidate_store.save_statistics(self.statistics)
+
     async def optimize(self) -> None:
         """Run the full optimization loop using the candidate-pool scheduler."""
         logger.info("Starting Optimizer")
 
-        if self.statistics and self.statistics.root_candidate_id:
-            logger.info("Resuming from checkpoint")
-            # Refresh budget caps on resume too — a workspace started under one
-            # budget can be resumed with another, and max_rollouts/max_system_runs
-            # may have been added to an old statistics.json that didn't carry them.
-            self.statistics.max_iterations = (self.budget.max_iterations or 0) if self.budget else 0
-            self.statistics.max_rollouts = (self.budget.max_rollouts or 0) if self.budget else 0
-            self.statistics.max_system_runs = (self.budget.max_system_runs or 0) if self.budget else 0
-        else:
-            logger.info("Starting from scratch, creating root candidate")
-            root_meta = self.candidate_store.create_root(initial_artifacts_dir=self.initial_artifacts_dir)
-            root_id = root_meta.candidate_id
-            logger.info(f"Evaluating root candidate baseline: {root_id}")
-            baseline_eval_list = await self._evaluate_first(root_id)
-            baseline_score_list = [eval_result.score for eval_result in baseline_eval_list]
-            baseline_avg = sum(baseline_score_list) / len(baseline_score_list) if baseline_score_list else 0.0
-            self.candidate_store.update_summary_scores(root_id, baseline_eval_list)
-            self.candidate_store.set_state(root_id, "pending")
-            self.statistics.root_candidate_id = root_id
-            self.statistics.baseline_avg_score = baseline_avg
-            self.statistics.best_candidate_id = root_id
-            self.statistics.best_avg_score = baseline_avg
-            # max_iterations / max_rollouts / max_system_runs mirror budget.* for stats-file back-compat.
-            self.statistics.max_iterations = (self.budget.max_iterations or 0) if self.budget else 0
-            self.statistics.max_rollouts = (self.budget.max_rollouts or 0) if self.budget else 0
-            self.statistics.max_system_runs = (self.budget.max_system_runs or 0) if self.budget else 0
-            self.statistics.current_population_size = 1
-            self.statistics.total_candidates_created = 1
-            self.statistics.avg_score_history = [baseline_avg]
-            self.statistics.last_updated_at = datetime.now()
-            self.candidate_store.save_statistics(self.statistics)
+        await self._bootstrap_roots()
 
         slot_sem = asyncio.Semaphore(self.num_proposals)
         active_tasks: set[asyncio.Task] = set()
