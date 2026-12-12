@@ -200,12 +200,25 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
         # candidate in its cell is NOT promoted to elite by its absence.
         all_metas = pending + store.get_pool_by_state("evolving")
         all_values, all_summaries = self._compute_values(all_metas)
-        ranges = self._resolve_ranges(all_values)
-        cells = self._cells(all_values, ranges)
+        # Quality gate BEFORE Pareto (same rule as eliminate()): a zero cost
+        # or zero accuracy measurement is broken, not real — never selectable.
+        candidates_pool = {
+            cid for cid, row in all_values.items()
+            if not self._fails_quality_gate(row)
+        }
+        # Pareto BEFORE binning: a dominated candidate can never become an
+        # elite, and letting one into range resolution would let a single
+        # outlier stretch the adaptive bins and collapse everyone else into
+        # one cell.
+        if self.pareto_filter_elites:
+            survivors = self._filter_dominated_elites(candidates_pool, all_values, all_summaries)
+        else:
+            survivors = candidates_pool
+        binned_values = {cid: v for cid, v in all_values.items() if cid in survivors}
+        ranges = self._resolve_ranges(binned_values)
+        cells = self._cells(binned_values, ranges)
         archive = self._archive(cells, all_summaries)
         elite_ids = {cid for ids in archive.values() for cid in ids}
-        if self.pareto_filter_elites:
-            elite_ids = self._filter_dominated_elites(elite_ids, all_values, all_summaries)
 
         # Archive-only semantics: only elites are selectable.
         eligible = [m.candidate_id for m in pending if m.candidate_id in elite_ids]
@@ -287,15 +300,32 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
             return []
 
         values, summaries = self._compute_values(metas)
-        ranges = self._resolve_ranges(values)
-        cells = self._cells(values, ranges)
+        # Quality gate BEFORE Pareto: a measurement with zero cost or zero
+        # accuracy is a broken measurement (nothing actually ran), never a
+        # real result — retire it instead of letting it compete or haunt the
+        # cost axis as an unbeatable phantom.
+        quality_rejects = {
+            cid for cid, row in values.items()
+            if self._fails_quality_gate(row)
+        }
+        # Pareto BEFORE binning, same reason as select(): dominated outliers
+        # must not stretch the adaptive bins. Evolving members are never
+        # retired below regardless of this classification.
+        if self.pareto_filter_elites:
+            survivor_ids = self._filter_dominated_elites(set(values) - quality_rejects, values, summaries)
+        else:
+            survivor_ids = set(values) - quality_rejects
+        dominated_prebinning = set(values) - survivor_ids - quality_rejects
+        binned_values = {cid: v for cid, v in values.items() if cid in survivor_ids}
+        ranges = self._resolve_ranges(binned_values)
+        cells = self._cells(binned_values, ranges)
         archive = self._archive(cells, summaries)
 
         raw_elite_ids = {cid for ids in archive.values() for cid in ids}
+        # Archive members are drawn from the undominated survivors above, so
+        # no second Pareto pass is needed.
         elite_ids = raw_elite_ids
-        if self.pareto_filter_elites:
-            elite_ids = self._filter_dominated_elites(raw_elite_ids, values, summaries)
-        dominated_elites = raw_elite_ids - elite_ids
+        dominated_elites = set()
         keep = set(elite_ids)
 
         best = store.get_best_candidate()
@@ -340,8 +370,10 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
                 continue
             if self._violates_constraints(summaries[cid].metrics):
                 reason = "violates cost constraint"
-            elif cid in dominated_elites:
-                reason = f"dominated cell elite (cell={cells.get(cid, '?')})"
+            elif cid in quality_rejects:
+                reason = "quality gate (zero measurement)"
+            elif cid in dominated_prebinning:
+                reason = "dominated (pre-binning Pareto)"
             elif cid in cells:
                 cell = cells[cid]
                 elite = archive.get(cell, [None])[0]
@@ -599,10 +631,12 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
         values: dict[str, dict[str, float]],
         summaries: dict[str, CandidateSummary],
     ) -> set[str]:
-        """Drop cell elites that another cell elite Pareto-dominates.
+        """Drop members that another member Pareto-dominates.
 
-        This removes useless corners (e.g. high latency + low score) that pure
-        per-cell elitism would keep. Missing-descriptor elites are kept.
+        Applied before binning (call sites pass the full id set, not just
+        cell elites) so dominated outliers never reach range resolution.
+        Removes useless corners (e.g. high latency + low score) that pure
+        per-cell elitism would keep. Missing-descriptor members are kept.
         """
         if len(elite_ids) <= 1:
             return set(elite_ids)
@@ -623,6 +657,17 @@ class MapElitesEvolutionAlgorithm(EvolutionAlgorithm):
                 continue
             kept.add(cid)
         return kept or set(elite_ids)
+
+    @staticmethod
+    def _fails_quality_gate(row: dict[str, float]) -> bool:
+        """True when the measurement is broken, not real: a graded rollout
+        can never cost ¥0 or end with zero accuracy across a full set —
+        either means the rollout never produced anything (infra wipeout),
+        so the numbers are placeholders, not performance."""
+        return (
+            row.get("eval.cost_yuan", None) == 0.0
+            or row.get("eval.accuracy", None) == 0.0
+        )
 
     def _filter_constraints(self, metas: list[CandidateMeta]) -> list[CandidateMeta]:
         """Drop candidates whose VALIDATED metrics break a hard budget.

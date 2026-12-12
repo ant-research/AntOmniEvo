@@ -72,6 +72,16 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
+### Multiple initial points (multi-root)
+
+Pass a LIST of artifact dirs as `initial_artifacts_dir` and the optimizer seeds **one root per dir**, each getting its own val baseline before joining the pool as an independent lineage:
+
+```python
+initial_artifacts_dir=["tasks/myagent-base", "tasks/myagent-alt"]
+```
+
+Seeding is idempotent on resume: requested dirs are matched against existing roots by normalized absolute path (`CandidateMeta.source_artifacts_dir`), already-seeded dirs are never duplicated, and a root whose baseline was interrupted by a crash gets its baseline backfilled instead of being re-created. `root_candidate_id`/`baseline_avg_score` keep pointing at the first root for old-workspace compatibility; the full per-root lists live in `statistics.root_candidate_ids` / `baseline_avg_scores`.
+
 The `example/` scripts each depend on their own external runtime and dataset (e.g. the separate `terminalbench2`, `appworld`, `birdtest` codebases) and **are not runnable out of the box** — they're for learning the structure, not reproducing an environment; ignore their hardcoded paths.
 
 ## Agent-driven setup (optional)

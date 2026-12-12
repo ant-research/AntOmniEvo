@@ -57,7 +57,7 @@ _DEFAULT_DECISION_LOG = os.path.join(
 # run in parallel (no serialization) and each rollout's recorded
 # draft_version uniquely identifies the config that ran.
 _DEFAULT_SNAPSHOT = os.path.join(
-    _DEFAULT_AGENTBASE_ROOT, "local", "config-snapshots", "snap-glm51-0.4.json"
+    _DEFAULT_AGENTBASE_ROOT, "local", "config-snapshots", "snap-glm52-0.4.json"
 )
 _DEFAULT_STUB_CANDIDATES_DIR = os.path.join(
     _DEFAULT_AGENTBASE_ROOT, "local", "stub-candidates"
@@ -233,6 +233,7 @@ class ContextOptSystem(System):
     # rerun pass skips it and lets the missing-rollout path score it 0.
     # Shorter-lived failures are infra blips and remain retriable.
     _RERUN_TIMEOUT_FLOOR_SECONDS: float = 300.0
+    _RERUN_MAX_ATTEMPTS: int = 2
     _pool: ConcurrencyPool | None = None
     _pool_lock = asyncio.Lock()
 
@@ -366,16 +367,17 @@ class ContextOptSystem(System):
         # never drain would wedge the stub once the OS pipe buffer (64KB)
         # fills — hours into a full run, every handler thread blocks inside
         # print() and the endpoint stops answering. Send it to a real log
-        # file instead (kept open for the stub's lifetime).
+        # file instead. The child holds its own duplicate of the descriptor
+        # after exec, so the parent's copy may close as soon as spawn returns.
         stub_log_path = os.path.join(self.agentbase_root, "logs", "agentbase", "metadata-stub.log")
         os.makedirs(os.path.dirname(stub_log_path), exist_ok=True)
-        self._stub_log = open(stub_log_path, "ab")
-        self._stub_process = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=self.agentbase_root,
-            stdout=self._stub_log,
-            stderr=asyncio.subprocess.STDOUT,
-        )
+        with open(stub_log_path, "ab") as stub_log:
+            self._stub_process = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=self.agentbase_root,
+                stdout=stub_log,
+                stderr=asyncio.subprocess.STDOUT,
+            )
         # Wait for the HTTP server to accept connections before rollouts fire.
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
@@ -429,20 +431,19 @@ class ContextOptSystem(System):
 
     async def _stop_metadata_stub(self) -> None:
         proc = getattr(self, "_stub_process", None)
-        log = getattr(self, "_stub_log", None)
         try:
             if proc is not None and proc.returncode is None:
                 proc.terminate()
                 with contextlib.suppress(asyncio.TimeoutError, RuntimeError):
                     # Only ONE owner terminates the stub this process spawned;
                     # a reused (probed) stub has _stub_process None and is left
-                    # for its owner / the next run's health probe.
+                    # for its owner / the next run's health probe. Its log
+                    # file needs no cleanup here: the parent's descriptor
+                    # closed at spawn time and the stub's own copy dies with
+                    # the process.
                     await asyncio.wait_for(proc.wait(), 10)
         finally:
             self._stub_process = None
-            if log is not None:
-                log.close()
-                self._stub_log = None
 
     @staticmethod
     def _build_generate_cmd(
@@ -490,13 +491,19 @@ class ContextOptSystem(System):
         request_timeout: int,
         concurrency: int,
         case_hard_timeout: int = 0,
+        resume: bool = False,
     ) -> list[str]:
         """ONE generate.py subprocess for the whole batch: repeated --case-id
         puts it in batch mode, whose internal asyncio workers pull cases off
         a queue at --concurrency. Metadata/registry/binding happen ONCE per
         batch instead of once per subprocess — no cold-start burst of N
         processes racing the stub/server (the accept-backlog failures we saw
-        with per-case spawning)."""
+        with per-case spawning).
+
+        `resume=True` is for the FAILED-CASE rerun pass: the workspace root
+        already exists (only the failed case subdirs were removed), so
+        generate.py must mkdir(exist_ok=True) and skip already-complete
+        cases (--resume semantics) instead of dying on FileExistsError."""
         cmd = [
             agentbase_python,
             os.path.join(scripts_dir, "generate.py"),
@@ -507,6 +514,8 @@ class ContextOptSystem(System):
             "--request-timeout", str(request_timeout),
             "--concurrency", str(max(1, concurrency)),
         ]
+        if resume:
+            cmd += ["--resume"]
         if case_hard_timeout > 0:
             cmd += ["--case-hard-timeout", str(case_hard_timeout)]
         for case_id in case_ids:
@@ -655,39 +664,41 @@ class ContextOptSystem(System):
             else:
                 statuses.update(batch_statuses)
 
-        # (Re)run any case the batch did not complete — EXCEPT execution
-        # timeouts. A case that already burned hundreds of seconds and came
-        # back sse_execution_failed hit the server-side per-invoke kill line;
-        # rerunning it re-spends the same wall time for the same 0 score, so
-        # it goes straight to the missing-rollout path (score 0). Short-lived
-        # failures (< floor) are infra blips — those are retried as ONE
-        # batched pass at a REDUCED concurrency: full-serial retries made an
-        # 8-case tail cost 70+ minutes, while a full-concurrency retry would
-        # re-trigger the stub/server accept burst that seriality was
-        # originally guarding against. A cap of 5 keeps the retry fast
-        # without restaging the burst.
-        def _is_execution_timeout(st: dict) -> bool:
+        # Transient vs terminal failure classification drives the retry loop.
+        # TERMINAL: a real server-side per-invoke kill — the case actually
+        # computed (metered tokens present) long enough to hit the cap;
+        # rerunning re-spends the same wall time for the same 0 score, so it
+        # goes straight to the missing-rollout path. TRANSIENT: everything
+        # else (connection blips, outages, never-metered hangs, crashes) —
+        # retried INSIDE system so one infra window never surfaces as a
+        # "measurement". A connect hang during an outage carries zero metered
+        # usage and MUST be retried, not buried as an execution-cap kill.
+        def _is_terminal_failure(st: dict) -> bool:
             if st.get("exit") != 2:
                 return False
             if "sse_execution_failed" not in (st.get("errors") or []):
                 return False
-            elapsed = st.get("elapsed_seconds") or 0.0
-            return elapsed >= self._RERUN_TIMEOUT_FLOOR_SECONDS
+            if not st.get("input_tokens"):
+                return False
+            return (st.get("elapsed_seconds") or 0.0) >= self._RERUN_TIMEOUT_FLOOR_SECONDS
 
-        failed = [cid for cid in case_ids if statuses.get(cid, {}).get("exit") != 0]
-        to_run = [cid for cid in failed if not _is_execution_timeout(statuses[cid])]
-        dead_timeouts = [cid for cid in failed if cid not in to_run]
-        if dead_timeouts:
+        # dict.get: a case missing from batch.json (early crash / single-case
+        # path) lands in `failed` with an empty status and is retried.
+        attempts = 0
+        while attempts < self._RERUN_MAX_ATTEMPTS:
+            failed = [cid for cid in case_ids if statuses.get(cid, {}).get("exit") != 0]
+            to_run = [cid for cid in failed if not _is_terminal_failure(statuses.get(cid, {}))]
+            if not to_run:
+                break
+            attempts += 1
+            # Retry at the ORIGINAL batch concurrency: the failures are
+            # transient anomalies, not server load — throttling them only
+            # stretches an outage's tail (the four-batch-magnitude windows
+            # we saw were healed by time, not by politeness).
+            rerun_concurrency = max(1, batch_concurrency)
             logger.warning(
-                "skipping rerun for %d case(s) lost to the server execution cap "
-                "(score 0, no retry): %s",
-                len(dead_timeouts), dead_timeouts,
-            )
-        if to_run:
-            rerun_concurrency = min(len(to_run), 5, max(1, batch_concurrency))
-            logger.warning(
-                "(re)running %d case(s) as one batch (concurrency=%d, statuses=%s)",
-                len(to_run), rerun_concurrency,
+                "(re)run attempt %d/%d: %d case(s) as one batch (concurrency=%d, statuses=%s)",
+                attempts, self._RERUN_MAX_ATTEMPTS, len(to_run), rerun_concurrency,
                 {cid: statuses.get(cid, {}).get("exit") for cid in to_run},
             )
             batch_path = os.path.join(workspace, "batch.json")
@@ -705,6 +716,7 @@ class ContextOptSystem(System):
                 request_timeout=self.request_timeout,
                 concurrency=rerun_concurrency,
                 case_hard_timeout=self.case_hard_timeout,
+                resume=True,
             )
             rc, _out, err, _ = await self._run_subprocess(cmd)
             stderr_tail = err.decode("utf-8", errors="replace")[-8000:] or None
@@ -731,9 +743,11 @@ class ContextOptSystem(System):
                         "stderr_tail: %s", len(still_failed), rc, stderr_tail,
                     )
                     for cid in still_failed:
-                        statuses[cid]["stderr_tail"] = (
-                            (statuses[cid].get("stderr_tail") or "") + "\n[rerun stderr]\n" + (stderr_tail or "")
+                        st = statuses.get(cid) or {}
+                        st["stderr_tail"] = (
+                            (st.get("stderr_tail") or "") + "\n[rerun stderr]\n" + (stderr_tail or "")
                         )[:8000]
+                        statuses[cid] = st
             else:
                 # Rerun crashed before writing batch.json — keep the first
                 # batch's statuses (already nonzero) and attach the crash
@@ -746,10 +760,19 @@ class ContextOptSystem(System):
                     st = statuses.get(case_id) or {"exit": rc}
                     st["stderr_tail"] = ((st.get("stderr_tail") or "") + "\n[rerun crash]\n" + (stderr_tail or ""))[:8000]
                     statuses[case_id] = st
+        dead_timeouts = [
+            cid for cid in case_ids if _is_terminal_failure(statuses.get(cid, {}))
+        ]
+        if dead_timeouts:
+            logger.warning(
+                "skipping rerun for %d case(s) lost to the server execution cap "
+                "(score 0, no retry): %s",
+                len(dead_timeouts), dead_timeouts,
+            )
         logger.info(
             "generate.py completed in %.1fs for candidate %s (%d cases, batch_concurrency=%d, batch_reruns=%d, timeout_dead=%d)",
             time.monotonic() - t0, candidate_meta.candidate_id, len(data_list),
-            batch_concurrency, len(to_run), len(dead_timeouts),
+            batch_concurrency, attempts, len(dead_timeouts),
         )
 
         # Assemble SystemResults from the rollout.json files generate.py wrote.

@@ -1,6 +1,6 @@
 """Runtime smoke overrides for the ctxopt traffic knobs.
 
-config/config.yaml carries the OFFICIAL experiment parameters (full dataset,
+config-local/config.yaml carries the OFFICIAL experiment parameters (full dataset,
 limits, budget) — the only place they should ever be edited. Running a smoke
 pass never touches the file: launch with ``CTXOPT_SMOKE=1`` and the entries
 below replace the corresponding ``ctxopt:`` keys at load time. Keeping the

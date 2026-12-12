@@ -6,20 +6,25 @@ Same System / Evaluator / Optimizer as ``ctxopt.py``. One difference:
 the descriptor and the fitness share the same absolute cost scale:
 
     behavior descriptor (grid):
-      eval.cost_yuan <- the PRICE formula's output — the real monetary cost
-                        of the rollout: (input x 10 + cache_hit x 1 +
-                        output x 50) / 1M yuan. Bins are spend bands in
-                        yuan, directly readable as "what this rollout
-                        costs". Linear bins: spend values sit in a narrow
-                        O(yuan 1-3) band, equal-width price bands.
+      eval.cost_yuan <- the PRICE formula's output — the model's monetary cost
+                        of the rollout: (input x 10 + output x 50) / 1M
+                        yuan. CACHE TOKENS ARE EXCLUDED: cache state is run
+                        luck (server restarts wipe it; identical policies
+                        measure differently), never a policy property, so it
+                        never prices into the descriptor or the fitness.
+                        Bins are spend bands in yuan, directly readable as
+                        "what this rollout costs". Linear bins: spend
+                        values sit in a narrow O(yuan 1-3) band, equal-width
+                        price bands.
     fitness (within-cell ranking):
       avg_score = weighted_score = accuracy x (1 - cost_penalty(cost_yuan))
 
 Cheap niches keep low-spend strategies alive even when a higher-scoring
 expensive strategy dominates, preserving diversity along the accuracy-vs-cost
-trade-off. Using the price (not raw tokens or the penalty) makes the billing
-prices part of the descriptor itself — a cache-heavy rollout lands in a
-cheaper band than an input-heavy one with the same token count.
+trade-off. Using the price makes the billing rates part of the descriptor
+itself — a lower-volume (well-compressed) rollout lands in a cheaper band
+than a forwarding-heavy one, and which band a policy lands in depends only
+on the policy, not on the run's cache luck.
 
 Run:
     pythonRun:
@@ -45,12 +50,12 @@ from antomnievo.proposer.pi_coding_agent_proposer import PiCodingAgentProposer
 from antomnievo.store.candidate_store import LocalCandidateStore
 from antomnievo.system.ctxopt.ctxopt_system import ContextOptSystem
 
-# antchat creds (api_keys + base_url) live in <repo>/config/config.yaml
+# antchat creds (api_keys + base_url) live in <repo>/config-local/config.yaml
 # (gitignored). Platform identity for the external scripts (api key file,
 # agent code, user id, event log, cases dataset) lives in those scripts'
 # own CLI defaults — nothing to configure here for that.
 _CONFIG_FILE = os.path.normpath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
+    os.path.join(os.path.dirname(__file__), "..", "..", "..", "config-local", "config.yaml")
 )
 with open(_CONFIG_FILE, encoding="utf-8") as _f:
     _cfg = apply_ctxopt_env_overrides(yaml.safe_load(_f))
@@ -64,6 +69,23 @@ INITIAL_ARTIFACTS_DIR = os.path.normpath(
     os.path.join(os.path.dirname(__file__), "..", "..", "..", "tasks", "ctxopt-base")
 )
 
+# Multi-root surface: ctxopt.initial_artifacts_dirs (config.yaml) lists one
+# artifact dir PER ROOT (e.g. a thr=0.4 policy and a thr=0.9 policy); each
+# root gets its own val baseline at startup and enters the MAP-Elites archive
+# as an independent elite lineage. A bare string is wrapped into a one-entry
+# list; no key falls back to the default single root above. Resume is
+# idempotent — already-seeded dirs are matched by absolute path and skipped.
+def _resolve_initial_artifacts_dirs(cfg: dict) -> list[str] | str:
+    dirs = cfg.get("initial_artifacts_dirs")
+    if isinstance(dirs, str):
+        return [dirs]
+    if dirs:
+        return list(dirs)
+    return INITIAL_ARTIFACTS_DIR
+
+
+INITIAL_ARTIFACTS_DIRS = _resolve_initial_artifacts_dirs(CTXOPT_CFG)
+
 
 async def main():
     """Main function."""
@@ -71,7 +93,12 @@ async def main():
     logger.info("Starting Context-Strategy Auto-Optimizer (MAP-Elites)")
 
     # ── Dataset ──────────────────────────────────────────────────────────
+    # ctxopt.splits_dir picks the split flavor: "random" mixes difficulty
+    # within every train batch so policy differences show in-chain; sorted
+    # (the loader default) orders batches by difficulty band.
+    splits_dir = CTXOPT_CFG.get("splits_dir")
     train_dataset, val_dataset = load_ctxopt_split(
+        splits_dir=splits_dir,
         compact_smoke=bool(CTXOPT_CFG.get("compact_smoke", False)),
     )
     logger.info(f"Dataset: train={len(train_dataset)}, val={len(val_dataset)}")
@@ -111,7 +138,7 @@ async def main():
     features = feature_specs_from_config(
         CTXOPT_CFG.get("features"),
         default=[
-            FeatureSpec(name="eval.cost_yuan", bins=4, scale="linear", higher_is_better=False),
+            FeatureSpec(name="eval.cost_yuan", bins=3, scale="linear", higher_is_better=False),
             FeatureSpec(name="eval.accuracy", higher_is_better=True, grid=False),
         ],
     )
@@ -141,11 +168,15 @@ async def main():
         time_start_seconds=time_start,
         time_zero_seconds=time_zero,
         # "absolute": one uniform yuan line for every case; the line itself
-        #             is ctxopt.cost_over_line_yuan (default ¥30, at/after
+        #             is ctxopt.cost_over_line_yuan (default ¥120, at/after
         #             which the accurate answer scores 0, linear below).
         # "relative": per-case over-line vs that case's official baseline.
         cost_baseline_mode=str(CTXOPT_CFG.get("cost_baseline_mode", "absolute")),
-        absolute_over_line_yuan=float(CTXOPT_CFG.get("cost_over_line_yuan", 30.0)),
+        absolute_over_line_yuan=float(CTXOPT_CFG.get("cost_over_line_yuan", 120.0)),
+        # per-case baseline metadata follows the same split dir the runtime
+        # draws cases from (records are keyed by case_id, order irrelevant);
+        # unset keeps the evaluator's own default.
+        **({"splits_dir": splits_dir} if splits_dir else {}),
     )
 
     proposer = PiCodingAgentProposer(
@@ -176,12 +207,12 @@ async def main():
         batch_size=int(CTXOPT_CFG.get("batch_size", 5)),
         budget=Budget(
             max_iterations=int(CTXOPT_CFG.get("max_iterations", 1000)),
-            max_elapsed_seconds=int(CTXOPT_CFG.get("max_elapsed_seconds", 20 * 3600)),
+            max_elapsed_seconds=int(CTXOPT_CFG.get("max_elapsed_seconds", 60 * 3600)),
         ),
         num_proposals=2,
         max_reflection_iterations=2,
         min_improvement_per_batch=2.0,
-        initial_artifacts_dir=INITIAL_ARTIFACTS_DIR,
+        initial_artifacts_dir=INITIAL_ARTIFACTS_DIRS,
     )
 
     # ── Run ──────────────────────────────────────────────────────────────

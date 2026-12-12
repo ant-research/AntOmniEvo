@@ -432,3 +432,55 @@ class TestStateAndProgress:
         store.retire(child.candidate_id)
         assert store.get_meta(child.candidate_id) is None
         assert not os.path.exists(store.candidate_dir(child.candidate_id))
+
+
+class TestMultiRoot:
+    """Multi-root surface: source-artifacts stamping + root listing."""
+
+    def test_create_root_stamps_source_artifacts_dir(self, workspace):
+        os.makedirs(workspace, exist_ok=True)
+        store = LocalCandidateStore(workspace)
+        src = os.path.join(workspace, "seed-a")
+        os.makedirs(src)
+        open(os.path.join(src, "policy.json"), "w").write("{}")
+
+        meta = store.create_root(initial_artifacts_dir=src)
+        # stamped as normalized ABSOLUTE path, survives re-run comparisons
+        assert meta.source_artifacts_dir == os.path.normpath(os.path.abspath(src))
+        # and persists through meta.json round-trip
+        fresh = LocalCandidateStore(workspace)
+        assert fresh.get_meta(meta.candidate_id).source_artifacts_dir == meta.source_artifacts_dir
+
+    def test_create_root_without_dir_stamps_empty(self, store: CandidateStore):
+        meta = store.create_root()
+        assert meta.source_artifacts_dir == ""
+
+    def test_get_root_meta_list_lineage_only(self, workspace):
+        os.makedirs(workspace, exist_ok=True)
+        # cleanup_unavailable=False: retired roots stay on disk so crash-resume
+        # can still match them against requested dirs
+        store = LocalCandidateStore(workspace, cleanup_unavailable=False)
+        a = store.create_root(state="pending")
+        b = store.create_root(state="pending")
+        child = store.create_child(b.candidate_id, state="pending")
+        # child is also in the pending pool — must NOT appear as a root
+        assert [m.candidate_id for m in store.get_root_meta_list()] == [a.candidate_id, b.candidate_id]
+        # retired roots stay listed (crash-resume needs them for dir matching)
+        store.retire(a.candidate_id)
+        assert {m.candidate_id for m in store.get_root_meta_list()} == {a.candidate_id, b.candidate_id}
+        assert child.candidate_id not in {m.candidate_id for m in store.get_root_meta_list()}
+
+    def test_statistics_plural_default_back_compat(self, workspace):
+        os.makedirs(workspace, exist_ok=True)
+        store = LocalCandidateStore(workspace)
+        # an old statistics.json without the plural fields loads with defaults
+        import json
+        os.makedirs(os.path.join(workspace, "logs"), exist_ok=True)
+        with open(os.path.join(workspace, "logs", "statistics.json"), "w") as f:
+            json.dump({"root_candidate_id": "old_root", "baseline_avg_score": 0.42}, f)
+        fresh = LocalCandidateStore(workspace)
+        stats = fresh.get_statistics()
+        assert stats.root_candidate_id == "old_root"
+        assert stats.root_candidate_ids == []
+        assert stats.baseline_avg_scores == []
+        assert stats.initial_artifacts_dirs == []

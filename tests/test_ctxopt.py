@@ -87,14 +87,14 @@ def test_baseline_artifact_matches_schema(tmp_path):
     repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
     policy_path = os.path.join(repo_root, "tasks", "ctxopt-base", "policy.json")
     policy = json.load(open(policy_path))
-    # Three-key tunable surface: keep_max_turn / enable_history_turns /
-    # max_history are out of the search space this study (agentbase runtime
-    # defaults match the retired values' observable behavior in this
-    # dataset), so they are absent from BOTH the base policy and the
-    # proposer-facing schema.
+    # Three-key tunable surface; the seed also declares the frozen keys at
+    # their frozen values (searchable keys only — see frozen_key_mutation tests).
     assert set(policy.keys()) == {
         "strategy", "compress_threshold", "compress_instruction",
+        "keep_max_turn", "enable_history_turns",
     }
+    assert policy["keep_max_turn"] == 1
+    assert policy["enable_history_turns"] is True
     assert policy["strategy"] in ("compact", "slide_window")
     assert 0 < policy["compress_threshold"] <= 1
     assert policy["compress_instruction"]
@@ -359,7 +359,7 @@ def test_evaluator_read_evaluation(tmp_path):
     assert result.metric_name == "ctxopt_weighted"
     assert result.score == pytest.approx(1 - 1/12)
     assert result.reason.startswith("mcq_letter_match: pred=D golden=D; accurate, ")
-    assert "in 125 x¥10 + cache_hit 0 x¥1 + out 0 x¥50 (per 1M), cache_hit_ratio=0%, x0.50 of ¥0.0025 baseline, penalty=0.083" in result.reason
+    assert "in 125 x¥10 + out 0 x¥50 (per 1M, cache excluded), x0.50 of ¥0.0025 baseline, penalty=0.083" in result.reason
     assert result.metrics["eval.accuracy"] == 1
     assert result.metrics["eval.cost_penalty"] == pytest.approx(1/12)
     assert result.metrics["eval.compact_calls"] == 1.0
@@ -420,7 +420,8 @@ def test_evaluator_overspend_scoring_and_reason(tmp_path):
 
 def test_evaluator_prices_discriminate_token_streams(tmp_path):
     """Same token volume, different billing streams -> very different score:
-    a cache-heavy rollout is cheap, an output-heavy one wipes out."""
+    an input-heavy rollout is cheap, an output-heavy one wipes out. Cache
+    tokens never enter either way (excluded from the model)."""
     def score_for(input_t, cache_t, output_t):
         path = tmp_path / f"eval-{input_t}-{cache_t}-{output_t}.json"
         path.write_text(json.dumps({
@@ -435,12 +436,13 @@ def test_evaluator_prices_discriminate_token_streams(tmp_path):
         )
         return evaluator._read_evaluation(str(path), "c1")
 
-    # input_tokens is INCLUSIVE of cache (part-of-whole): 25 fresh + 975 cached.
+    # input_tokens is INCLUSIVE of cache (part-of-whole), but cache is
+    # excluded from the model: all 1000 tokens bill flat at ¥10/M.
     cache_heavy = score_for(1000, 975, 0)
-    # cost = (25*10 + 975*1)/1M = ¥0.001225; fallback anchor ¥0.0025,
-    # over-line = ¥0.0075 -> penalty = 0.5*0.001225/0.0075.
-    assert cache_heavy.metrics["eval.cost_yuan"] == pytest.approx((25 * 10 + 975 * 1) / 1e6)
-    assert cache_heavy.score == pytest.approx(1 - 0.5 * 0.001225 / 0.0075)
+    # cost = 1000*10/1M = ¥0.01; fallback anchor ¥0.0025, over-line =
+    # ¥0.0075 -> past the 3x line -> score 0.
+    assert cache_heavy.metrics["eval.cost_yuan"] == pytest.approx(1000 * 10 / 1e6)
+    assert cache_heavy.score == 0.0
 
     output_heavy = score_for(0, 0, 250)
     # cost = 250*50/1M = ¥0.0125 = 5x the_anchor, beyond the 3x over-line
@@ -456,7 +458,73 @@ def test_evaluator_read_evaluation_missing_file(tmp_path):
     )
     result = evaluator._read_evaluation(str(tmp_path / "nope.json"), "c1")
     assert result.score == 0.0
-    assert result.reason == "evaluation_file_missing"
+    assert result.reason.startswith("evaluation_file_missing")
+    # Failure is not free: money rides on the aggregate metrics and the
+    # missing case counts in the accuracy denominator as wrong.
+    assert result.metrics["eval.accuracy"] == 0.0
+    assert result.metrics["eval.cost_yuan"] > 0.0
+
+
+def test_evaluator_missing_file_bills_partial_rollout_usage(tmp_path):
+    """Mid-mortem crash: the sibling rollout.json carried real usage —
+    the failure is billed at the actual spend, not the anchor."""
+    rollout = {"input_tokens": 40_000, "output_tokens": 0,
+               "cache_read_input_tokens": 0, "elapsed_seconds": 5.0}
+    (tmp_path / "rollout.json").write_text(json.dumps(rollout))
+    evaluator = ContextOptEvaluator(
+        agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
+        cases="/tmp/cases", cost_baseline_mode="relative",
+    )
+    result = evaluator._read_evaluation(str(tmp_path / "evaluation.json"), "c1")
+    assert result.metrics["eval.cost_yuan"] == pytest.approx(40_000 * 10 / 1e6)
+    assert result.reason.startswith("evaluation_file_missing; billed metered usage")
+
+
+def test_evaluator_missing_file_bills_baseline_anchor(tmp_path):
+    """Server died before any end frame: no metered usage anywhere —
+    bill the case's official-baseline anchor so a crash-prone policy
+    never looks cheaper than a working one."""
+    splits = tmp_path / "splits"
+    splits.mkdir()
+    (splits / "val.json").write_text(json.dumps(
+        [{"case_id": "c9", "input_tokens": 50_000, "output_tokens": 10_000,
+          "cached_tokens": 0, "elapsed_seconds": 100}]))
+    (tmp_path / "rollout.json").write_text(json.dumps({}))  # exists, no usage
+    evaluator = ContextOptEvaluator(
+        agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
+        cases="/tmp/cases", cost_baseline_mode="relative",
+        splits_dir=str(splits),
+    )
+    result = evaluator._read_evaluation(str(tmp_path / "evaluation.json"), "c9")
+    assert result.metrics["eval.cost_yuan"] == pytest.approx(
+        (50_000 * 10 + 10_000 * 50) / 1e6)
+    assert result.reason.startswith("evaluation_file_missing; no metered usage")
+
+
+def test_evaluator_case_timeout_bills_burned_cost(tmp_path):
+    """Watchdog-killed case: usage was metered before the kill — the
+    burned money and a wrong-answer accuracy both join the aggregates."""
+    evaluation = {
+        "status": "ok", "case_id": "c1", "case_kind": "mcq",
+        "accuracy": 1, "total_tokens": 125,
+        "reason": "mcq_letter_match: pred=D golden=D",
+    }
+    tmp_path.joinpath("evaluation.json").write_text(json.dumps(evaluation))
+    tmp_path.joinpath("rollout.json").write_text(json.dumps(
+        {"elapsed_seconds": 2000.0,
+         "errors": ["case_timeout_1800s"]}))
+    evaluator = ContextOptEvaluator(
+        agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
+        cases="/tmp/cases", cost_baseline_mode="relative",
+        token_budget=250, cost_weight=0.5,
+    )
+    result = evaluator._read_evaluation(str(tmp_path / "evaluation.json"), "c1")
+    assert result.score == 0.0
+    assert result.reason.startswith("case_timeout_1800s")
+    assert result.metrics["eval.case_timeout"] == 1.0
+    assert result.metrics["eval.accuracy"] == 0.0
+    # 125 tokens as fresh input at ¥10/M.
+    assert result.metrics["eval.cost_yuan"] == pytest.approx(125 * 10 / 1e6)
 
 
 def test_system_run_batch_requires_tmp_dir():
@@ -472,13 +540,13 @@ def test_system_run_batch_requires_tmp_dir():
         asyncio.run(system.run_batch(meta, []))
 
 
-def test_cost_in_yuan_bills_cache_at_cache_rate_only():
-    """The real bill: provider input_tokens INCLUDE cached tokens
-    (part-of-whole in normalize_usage), so the cached portion must be
-    billed once at the cache rate and only the remainder at the fresh
-    rate. Regression guard against double-charging (P_in + P_cache per
-    cached token), which erased the 'cache reuse is cheap' signal the
-    compaction axis depends on."""
+def test_cost_in_yuan_ignores_cache_entirely():
+    """Cache tokens are EXCLUDED from the cost model: the cache hit ratio is
+    run-environment luck (server restarts wipe it; identical policies
+    measure differently), so every prompt token bills flat at the input
+    price and the money depends only on the prompt volume the policy
+    forwards plus its output. The cache argument is accepted-and-ignored
+    (usage records carry it), keeping the signature stable."""
     evaluator = ContextOptEvaluator(
         agentbase_python="python", scripts_dir="/tmp", agentbase_root="/tmp",
         cases="/tmp/cases", cost_baseline_mode="relative",
@@ -486,12 +554,11 @@ def test_cost_in_yuan_bills_cache_at_cache_rate_only():
     # Real record shape from the 12-01 official splits: input=147,270
     # (inclusive), cached=130,688 (89% cache hit), output=26.
     cost = evaluator.cost_in_yuan(147_270, 26, 130_688)
-    expected = ((147_270 - 130_688) * 10 + 130_688 * 1 + 26 * 50) / 1_000_000
-    assert cost == pytest.approx(expected)  # ¥0.298, not the old ¥1.60
-    # all-fresh input has no cache discount
+    assert cost == pytest.approx((147_270 * 10 + 26 * 50) / 1_000_000)
+    # cache_read must not move the number at all
+    assert evaluator.cost_in_yuan(147_270, 26, 0) == pytest.approx(cost)
     assert evaluator.cost_in_yuan(1_000_000, 0, 0) == pytest.approx(10.0)
-    # all-cached input pays only the cache rate
-    assert evaluator.cost_in_yuan(1_000_000, 0, 1_000_000) == pytest.approx(1.0)
+    assert evaluator.cost_in_yuan(1_000_000, 0, 1_000_000) == pytest.approx(10.0)
 
 
 def test_cost_penalty_through_zero_shape():

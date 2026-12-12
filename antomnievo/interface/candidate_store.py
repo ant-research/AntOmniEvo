@@ -242,10 +242,23 @@ class CandidateStore(ABC):
         Args:
             state: Initial ``CandidateState`` (default ``"unavailable"``).
             initial_artifacts_dir: Local source artifact dir to copy in. If None, an
-                empty tunable-artifact dir is created.
+                empty tunable-artifact dir is created. The normalized absolute path is
+                stamped into ``CandidateMeta.source_artifacts_dir`` so multi-root runs
+                can resume idempotently (a dir that already has a root is never seeded
+                twice).
 
         Returns:
             The new root candidate's ``CandidateMeta``.
+        """
+
+    @abstractmethod
+    def get_root_meta_list(self) -> list[CandidateMeta]:
+        """All root candidates (``parent_id is None``), oldest first.
+
+        State is NOT part of the filter — roots pass through ``"unavailable"``
+        before their baseline and may be retired later, so lineage is the only
+        stable root marker. Multi-root crash resume relies on this listing every
+        root regardless of lifecycle state.
         """
 
     @abstractmethod

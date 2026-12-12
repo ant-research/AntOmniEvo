@@ -128,9 +128,9 @@ async def main():
     from antomnievo.common.theta_llm import ThetaLLM
     from antomnievo.common.tool.rag.rag_search import build_rag_tool
 
-    # antchat creds from <repo>/config/config.yaml.
+    # antchat creds from <repo>/config-local/config.yaml.
     _cfg_file = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "..", "config", "config.yaml")
+        os.path.join(os.path.dirname(__file__), "..", "..", "..", "config-local", "config.yaml")
     )
     with open(_cfg_file, encoding="utf-8") as _f:
         _antchat_cfg = yaml.safe_load(_f)
