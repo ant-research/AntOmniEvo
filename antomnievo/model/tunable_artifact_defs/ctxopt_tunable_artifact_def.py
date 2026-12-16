@@ -1,11 +1,15 @@
+from antomnievo.model.tunable_artifact_defs.common_descriptions import GENERAL_ARTIFACT_CONSTRAINTS
 from antomnievo.model.tunable_artifact_schema import FileSchema, FolderSchema, TunableArtifactSchema
 
-_CTXOPT_ARTIFACT_DIR_DESCRIPTION = """\
+_CTXOPT_ARTIFACT_DIR_DESCRIPTION = (
+    """\
 The artifact directory defines the agent's context-compression policy \
 (format `agentbase-context-policy-v1`): a single policy.json with exactly \
 two tunable knobs — `compress_threshold` and `compress_instruction`. \
 Everything else is frozen; do not add, remove, or rename keys.
 """
+    + GENERAL_ARTIFACT_CONSTRAINTS
+)
 
 _CTXOPT_POLICY_JSON_DESCRIPTION = """\
 Required. A flat JSON object with exactly two tunable keys below. `strategy` \
@@ -55,7 +59,7 @@ not trust a cost average that hides its worst case, and do not keep a rule \
 whose only justification is one observed failure — generalize it to the \
 class or drop it.
 
-GENERALITY (for compress_instruction):
+CTXOPT-SPECIFIC GENERALITY (for compress_instruction):
 - The instruction is applied to unseen conversations across all domains. \
 Write rules about information STRUCTURE — what makes a fact checkable \
 (identity, value+unit, attribution, ordering, comparator, qualifier) — \
@@ -66,9 +70,6 @@ A good summary survives questions it was not written for.
 - FORBIDDEN: harness choreography — sessions, batches, acknowledgements, \
 "pending question" state, what the conversation should do next. \
 A compaction summarizes source material only; it never converses.
-- Transfer test each clause: strip every word that only applies to the \
-observed runs; if the clause collapses, rewrite it one level higher or \
-delete it. Fewer, broader rules win ties.
 """
 
 CTXOPT_TUNABLE_ARTIFACT_SCHEMA: TunableArtifactSchema = FolderSchema(

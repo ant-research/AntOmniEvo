@@ -7,6 +7,61 @@ the wording stays in sync; when an agent needs a specialized variant, define
 it locally in that agent's tunable_artifact_def module instead of editing these.
 """
 
+GENERAL_ARTIFACT_CONSTRAINTS = """
+## Generalization and artifact hygiene
+
+Optimize behavior over a distribution, not the examples that revealed a
+failure. Follow this chain: evidence -> failure class -> structural signal
+-> mechanism -> scope -> counterfactual test.
+
+- Treat an observed run as evidence, never as the specification. Before
+  changing an artifact, identify the failure class, an observable
+  structural signature, and the mechanism expected to address it. If the
+  explanation requires naming a particular analyzed example, abstract it
+  before changing the artifact.
+- Scope each rule to its failure signature. It must work unmodified on
+  unseen inputs with the same signature and avoid changing inputs outside
+  that signature unless a global effect is intended. Do not turn a
+  conditional failure into unconditional behavior, or an instance failure
+  into a special-case branch.
+- Key behavior on structure, not surface identity. Prefer types, roles,
+  data shapes, control flow, invariants, and measured signals. Keep case
+  IDs, expected answers, observed text or entities, sample-specific paths,
+  schema names, and task names out of triggers and control flow.
+  Hand-curated word lists, wording matches, character ranges, or branch
+  sequences that mirror analyzed examples are overfitting even after the
+  original IDs have been removed.
+- Distinguish runtime contracts from observed-instance data. Stable
+  filenames, configuration keys, tool names, APIs, and domain constructs
+  are allowed when the system defines them as public contracts. Values
+  belonging to an input instance must be passed as parameters, loaded
+  from configuration, or discovered at runtime.
+- Global tunable parameters are not instance coupling by themselves.
+  Thresholds and other scalar settings may be optimized within documented
+  bounds when they control one coherent mechanism for every input. Derive
+  them from mechanism constraints or distribution-wide evidence, not a
+  narrow interval that merely brackets the observed cases. Never add
+  per-case thresholds or conditional constants aimed at isolated examples.
+- Examples may illustrate a general method, but their content must not
+  become trigger logic, lookup tables, answer keys, or fitted constants.
+  Scenario-specific data-isolation rules may prohibit reusing observed
+  examples altogether.
+- Prefer one coherent mechanism over accumulating exceptions. When
+  repeated edits patch the same failure class, simplify the decision rule
+  or move the constraint into deterministic code or configuration instead
+  of adding another prose rule or branch. Keep each mechanism in one
+  canonical location and remove duplication and contradictions across
+  prose, configuration, scripts, and code.
+- Artifact files describe current behavior only. Keep observed failures,
+  data IDs, regressions, and mutation history in the changelog.
+- Counterfactual transfer test: replace the observed names and values
+  with unseen equivalents and ask whether the same trigger and mechanism
+  still make sense. Check inputs outside the failure signature for
+  regressions as well. If only the analyzed examples benefit, or the
+  justification disappears when their surface details are removed,
+  generalize the change or drop it.
+"""
+
 _SCRIPTS_DIR_DESCRIPTION = """
 Optional. Executable code the agent can run. Scripts should be
 self-contained or clearly document dependencies, include helpful error messages,
