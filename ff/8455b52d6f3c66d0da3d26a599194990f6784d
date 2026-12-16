@@ -1,0 +1,206 @@
+.aci/python/.aci.yml
+  s_c91a4ce08b417e::t_e91fee2b02f9e0 19,22,31,34,69,82
+.aci/python/README.md
+  s_c91a4ce08b417e::t_deb9ca50af3a1b 21,23,25,36
+README.md
+  s_c91a4ce08b417e::t_66c38089c5d547 35,45-48,53,63-66
+README.zh-CN.md
+  s_c91a4ce08b417e::t_942d1a8948ad5e 36,50-53,58,68-71
+antomnievo/common/config/config.py
+  s_c91a4ce08b417e::t_fae46a4857782b 1-35
+antomnievo/common/config/ctxopt_overrides.py
+  s_c91a4ce08b417e::t_e769a8fb810367 1-47
+antomnievo/common/utils/subprocess_utils.py
+  s_c91a4ce08b417e::t_077e47a72a7e00 63,71,75-80,82-88,90-102
+antomnievo/dataset/ctxopt/ctxopt_dataset_loader.py
+  s_c91a4ce08b417e::t_7f16784e9ad5d5 1-111
+antomnievo/evaluator/appworld/appworld_latency_evaluator.py
+  s_c91a4ce08b417e::t_db755e3b734948 1-261
+antomnievo/evaluator/ctxopt/ctxopt_evaluator.py
+  s_c91a4ce08b417e::t_fba32b7412b8e3 1-524
+antomnievo/evaluator/rag_pipeline/rag_pipeline_evaluator.py
+  s_c91a4ce08b417e::t_27d263f6722cf4 98,102,151
+antomnievo/evolution_algorithm/__init__.py
+  s_c91a4ce08b417e::t_19cc354543f9e8 1,4
+antomnievo/evolution_algorithm/features/__init__.py
+  s_c91a4ce08b417e::t_f4916329b917f9 1-34
+antomnievo/evolution_algorithm/features/specs.py
+  s_c91a4ce08b417e::t_e4bb9bb2b0b650 1-311
+antomnievo/evolution_algorithm/map_elites.py
+  s_c91a4ce08b417e::t_044de201cf57d6 1-669
+antomnievo/example/appworld/appworld_map_elites.py
+  s_c91a4ce08b417e::t_d20deb84679ac2 1-243
+antomnievo/example/ctxopt/ctxopt.py
+  s_c91a4ce08b417e::t_1fbb3d588a1102 1-157
+antomnievo/example/ctxopt/ctxopt_map_elites.py
+  s_c91a4ce08b417e::t_05a2eded0f5554 1-200
+antomnievo/example/rag/rag_pipeline.py
+  s_c91a4ce08b417e::t_2ba8f27d310fc9 47,53,56,67,76-78,126
+antomnievo/interface/candidate_store.py
+  s_c91a4ce08b417e::t_22220afc4aa98a 391-403
+antomnievo/interface/evolution_algorithm.py
+  s_c91a4ce08b417e::t_48f379e7d6d474 6,15-27,63-140
+antomnievo/model/antomnievo_data.py
+  s_c91a4ce08b417e::t_eb368a8fa622fc 2,12-48,97-103,106-111,113-117,260-266,303,325
+antomnievo/model/candidate_data.py
+  s_c91a4ce08b417e::t_22e5fadd2e0206 208-215,319-329
+antomnievo/model/evaluation_result.py
+  s_c91a4ce08b417e::t_e909fbc0a7fdef 14-21
+antomnievo/model/metrics.py
+  s_c91a4ce08b417e::t_a2f3d9a17f3d7a 1-223
+antomnievo/model/system_result.py
+  s_c91a4ce08b417e::t_7856c505261a34 14-21
+antomnievo/model/trajectory.py
+  s_c91a4ce08b417e::t_ad7c587694a896 1-61,71-98,101,105-110,125-152,155,164,169-173
+antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py
+  s_c91a4ce08b417e::t_43e093a57b6cae 1-93
+antomnievo/model/tunable_artifact_defs/rag_pipeline_tunable_artifact_def.py
+  s_c91a4ce08b417e::t_0ad6c478645e1c 156-182,185-194,196,198-212,234-236,238-239,278-289,376-410
+antomnievo/optimizer/ctxopt/ctxopt_optimizer.py
+  s_c91a4ce08b417e::t_be8762dc56b24c 1-83
+antomnievo/proposer/claude_code_proposer.py
+  s_c91a4ce08b417e::t_54c6c4e03a751c 66
+antomnievo/proposer/config/pi/README.md
+  s_c91a4ce08b417e::t_93b54b3a59d1a6 1-10
+antomnievo/proposer/config/pi/auth.json
+  s_c91a4ce08b417e::t_f881a345413158 1
+antomnievo/proposer/config/pi/extensions/block-val-system-run.ts
+  s_c91a4ce08b417e::t_0a2736e3ea0946 1-54
+antomnievo/proposer/config/pi/extensions/enforce-changelog-cli.ts
+  s_c91a4ce08b417e::t_4da17b5b9025ac 1-72
+antomnievo/proposer/config/pi/models.example.json
+  s_c91a4ce08b417e::t_a2f5ccf4bc7b43 1-30
+antomnievo/proposer/config/pi/settings.json
+  s_c91a4ce08b417e::t_dee61d2aae1b26 1-7
+antomnievo/proposer/scripts/diff_dirs.py
+  s_c91a4ce08b417e::t_43eba46fd44c8f 18,48-49,52-53,57-58,61,67-70,73-78,112-117
+antomnievo/proposer/utils/trajectory_utils.py
+  s_c91a4ce08b417e::t_c5a01d95f85f36 4,10-22,39-45
+antomnievo/store/candidate_store.py
+  s_c91a4ce08b417e::t_bb139463a1c0c9 322,332-339
+antomnievo/system/appworld/appworld_system.py
+  s_c91a4ce08b417e::t_fe3017420b24a3 13,288-295,303
+antomnievo/system/ctxopt/ctxopt_settings.py
+  s_c91a4ce08b417e::t_ed5e2cdcdd8fd6 1-34
+antomnievo/system/ctxopt/ctxopt_system.py
+  s_c91a4ce08b417e::t_5c905fd8fe2a8f 1-1167
+antomnievo/system/rag_pipeline/rag_pipeline_system.py
+  s_c91a4ce08b417e::t_99d63756cd15f2 167
+antomnievo/system/terminalbench/terminalbench_system.py
+  s_c91a4ce08b417e::t_a95f62c251c70b 214
+antomnievo/system/text2sql/dp_text2sql_system.py
+  s_c91a4ce08b417e::t_d110ddaa5f5576 309
+config/config.yaml
+  s_c91a4ce08b417e::t_bd776f2ddd2016 1-43
+docs/extensibility.md
+  s_c91a4ce08b417e::t_aa0b01a6d09ccd 18,54
+docs/extensibility.zh-CN.md
+  s_c91a4ce08b417e::t_97ad3dac598dd6 18,54
+docs/how-to-view-and-use-antomnievo.md
+  s_c91a4ce08b417e::t_c8f44e2c31bd0e 1-98
+docs/how-to-view-and-use-antomnievo.zh-CN.md
+  s_c91a4ce08b417e::t_154cc1d97f6a83 1-96
+docs/quickstart.md
+  s_c91a4ce08b417e::t_b7cdad8ca28213 76-79
+docs/quickstart.zh-CN.md
+  s_c91a4ce08b417e::t_1af472c8bf74e0 76-79
+docs/system-design.md
+  s_c91a4ce08b417e::t_6c836fbadc8831 53,161-163,168-194
+docs/system-design.zh-CN.md
+  s_c91a4ce08b417e::t_6b9d6347f6cdc7 53,161-163,168-194
+skills/README.md
+  s_c91a4ce08b417e::t_700fa50f6d3389 3-4,10-11
+skills/README.zh-CN.md
+  s_c91a4ce08b417e::t_8d803b95e28d35 1-44
+skills/eddy-antomnievo-experiment/SKILL.md
+  s_c91a4ce08b417e::t_c1af42ed5a115e 194
+skills/eddy-antomnievo-experiment/references/context-recovery-recipe.md
+  s_c91a4ce08b417e::t_ec366493e73af0 40,53-54
+skills/eddy-antomnievo-experiment/references/generate-evaluate-recipe.md
+  s_c91a4ce08b417e::t_d3d514ec904273 258
+tests/test_agent_lifecycle.py
+  s_c91a4ce08b417e::t_74ccc6027d9c2d 21,210-308,490-507
+tests/test_appworld_latency_evaluator.py
+  s_c91a4ce08b417e::t_2e4e94c7c1b001 1-184
+tests/test_ctxopt.py
+  s_c91a4ce08b417e::t_35d6cc16d8e087 1-866
+tests/test_empty_file_changelog.py
+  s_c91a4ce08b417e::t_b974e3e60f807d 1-76
+tests/test_map_elites_selection.py
+  s_c91a4ce08b417e::t_fc773facbef1a6 1-438
+tests/test_metrics.py
+  s_c91a4ce08b417e::t_4e1954689bfacd 1-95
+tests/test_optimizer_acceptance.py
+  s_c91a4ce08b417e::t_ba02c1122da2ff 1-90
+tests/test_optimizer_run_records.py
+  s_c91a4ce08b417e::t_4ac29586454efa 1-81
+tests/test_setup_logging.py
+  s_c91a4ce08b417e::t_b2e1fd51d02e37 1-79
+visualizer/src/App.tsx
+  s_c91a4ce08b417e::t_b6823dc17ba74d 4,15,61,66,75,87,98,109,173,178,188,193,195,205,209,222
+visualizer/src/components/dashboard/DetailPanel.tsx
+  s_c91a4ce08b417e::t_eaff2c8fa44c39 7,24,36,43,47,51,56,59,63,67,71,75,78,82-83,86,91,96,100,107,110,114,120,125,128-129,144,171,177,183,189
+visualizer/src/components/dashboard/EvolutionTab.tsx
+  s_c91a4ce08b417e::t_7d7fca0d84fae2 11,19,90,119-120,150,199,239,249,253-255
+visualizer/src/components/dashboard/FileTree.tsx
+  s_c91a4ce08b417e::t_29d43472f258b9 2,112,115
+visualizer/src/components/dashboard/FileViewer.tsx
+  s_c91a4ce08b417e::t_214a3159df4a22 16,96,176,182,184,186,212,221,223,230,232,235,241,244
+visualizer/src/components/dashboard/LegendTab.tsx
+  s_c91a4ce08b417e::t_342c3773e145cf 7,29-31,35-36,56,67-68,100-101,112-113,121-122
+visualizer/src/components/dashboard/insights/CoverageGrid.tsx
+  s_c91a4ce08b417e::t_62b937e6ed34f8 5,19,54,61,103,111,158,160,162,174,185,191,195,199,209-210,221,249,261,266
+visualizer/src/components/dashboard/insights/InsightsTab.tsx
+  s_c91a4ce08b417e::t_66f112b688a696 10,19,52,56
+visualizer/src/components/dashboard/insights/MaraChains.tsx
+  s_c91a4ce08b417e::t_807d45c1f595c3 5,157,337,345,408,410,412,414,420,425,431,506,518,520,527,539,541,543,550,557,597,602,620,633,638
+visualizer/src/components/dashboard/lineage/AncestorChain.tsx
+  s_c91a4ce08b417e::t_beb4ef6afb3793 3,16,40
+visualizer/src/components/dashboard/lineage/LineageTreeTab.tsx
+  s_c91a4ce08b417e::t_bd047d67bb0bab 8,21,176,186,188-189,197,203,207-208,211,251
+visualizer/src/components/dashboard/lineage/TreeNode.tsx
+  s_c91a4ce08b417e::t_a7456c421303ea 3,28,61-62,77
+visualizer/src/components/dashboard/stats/CandidateListCard.tsx
+  s_c91a4ce08b417e::t_2ab4402b8b5549 5,24,50,58,62
+visualizer/src/components/dashboard/stats/ScoreHistoryChart.tsx
+  s_c91a4ce08b417e::t_418cbe61afd7c1 14,29,109,113,118,123,136,159-161,175,179
+visualizer/src/components/dashboard/stats/StatsTab.tsx
+  s_c91a4ce08b417e::t_1588ff8a34bc67 6,45,52,58,65,69,73,77,81,85,89,94,98,102,107
+visualizer/src/components/dashboard/stats/TokenUsageCard.tsx
+  s_c91a4ce08b417e::t_a49e0d81cb2083 3,24,32,37-40,45-49,52-56,59-63
+visualizer/src/i18n/index.tsx
+  s_c91a4ce08b417e::t_38bf7a984e89bd 1-100
+visualizer/src/i18n/locales/en.ts
+  s_c91a4ce08b417e::t_d4f19d91b012b9 1-220
+visualizer/src/i18n/locales/zh-CN.ts
+  s_c91a4ce08b417e::t_90a3ff2c3e0f34 1-218
+visualizer/src/index.css
+  s_c91a4ce08b417e::t_0c39e906d6374c 31-46
+visualizer/src/main.tsx
+  s_c91a4ce08b417e::t_49390cf97b9195 5,9-11
+visualizer/src/pages/Dashboard.tsx
+  s_c91a4ce08b417e::t_f0e9808fabd2b3 9,25,48,57,59,68,77,83,89,95,101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ff8455b52d6f3c66d0da3d26a599194990f6784d",
+  "prompts": {},
+  "sessions": {
+    "s_c91a4ce08b417e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81f387a8-5c04-49dc-8225-e5222300d094",
+        "model": "glink/Kimi-K3.1-Pro:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_2ebb2a5a260e73": 6,
+    "t_643feb0e946b50": 6,
+    "t_99e59567134707": 6,
+    "t_bc4977fce35d5b": 6,
+    "t_d2e2b8db60fbbf": 6
+  }
+}
