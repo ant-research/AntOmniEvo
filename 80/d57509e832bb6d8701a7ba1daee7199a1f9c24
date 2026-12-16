@@ -1,0 +1,21 @@
+antomnievo/evaluator/ctxopt/ctxopt_evaluator.py
+  s_7c420d4dba5d4a::t_f71234a46b6373 22-27
+antomnievo/example/ctxopt/ctxopt_map_elites.py
+  s_7c420d4dba5d4a::t_37d3038f1ef05b 163-164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "80d57509e832bb6d8701a7ba1daee7199a1f9c24",
+  "prompts": {},
+  "sessions": {
+    "s_7c420d4dba5d4a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "8a328f4e-a278-46f3-8b1d-2d54dd058dff",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
