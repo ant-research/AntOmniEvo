@@ -1,0 +1,55 @@
+antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py
+  s_f5b14a1de13220::t_a1299080859add 62
+  s_f5b14a1de13220::t_bea11b6ab5f4dd 1
+  s_f5b14a1de13220::t_1973eec8280cd8 4-5,11-12
+antomnievo/model/tunable_artifact_defs/general_tunable_artifact_def.py
+  s_f5b14a1de13220::t_a6129f1af77d30 1-5,8-11,15-30
+  s_f5b14a1de13220::t_384549e660b3e8 6-7,12-14
+tests/test_general_tunable_artifact_def.py
+  s_f5b14a1de13220::t_c459f0526523b0 28
+  s_f5b14a1de13220::t_7a43e28e3cf60e 37-46
+  s_f5b14a1de13220::t_c58845260a8703 24-26
+  s_f5b14a1de13220::t_8cf8eed2c5afd7 1,5-23,27,29-36
+  s_f5b14a1de13220::t_344747eda8c149 2-4
+antomnievo/model/tunable_artifact_defs/common_descriptions.py
+  s_f5b14a1de13220::t_fc3dd4779dcba5 39-40
+  s_f5b14a1de13220::t_dd21a3be738aeb 10-12,34-38,55-56,63-64
+  s_f5b14a1de13220::t_bd17ea0b845fb4 13-33,41-54,57-62
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "fbd784af55f3e3ae658ad77f3eb6455a6f89e06e",
+  "prompts": {},
+  "sessions": {
+    "s_f5b14a1de13220": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88fbf4e6-cf34-43c9-8f4c-a97e0948cf87",
+        "model": "glink/Kimi-K3.1-Pro:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_175c52bb6300a1": 24,
+    "t_1973eec8280cd8": 25,
+    "t_28fc736c0ca252": 2,
+    "t_2b73bc937a2020": 23,
+    "t_344747eda8c149": 24,
+    "t_384549e660b3e8": 19,
+    "t_57d05dbe8bb53c": 25,
+    "t_6005e3d8c6a4f8": 24,
+    "t_7a43e28e3cf60e": 25,
+    "t_8cf8eed2c5afd7": 18,
+    "t_a1299080859add": 25,
+    "t_a6129f1af77d30": 18,
+    "t_bd17ea0b845fb4": 26,
+    "t_bea11b6ab5f4dd": 23,
+    "t_c459f0526523b0": 23,
+    "t_c58845260a8703": 26,
+    "t_dd21a3be738aeb": 18,
+    "t_f71234a46b6373": 61,
+    "t_fc3dd4779dcba5": 23
+  }
+}
