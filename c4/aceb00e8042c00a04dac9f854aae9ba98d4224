@@ -1,0 +1,66 @@
+tests/test_ctxopt.py
+  s_f5b14a1de13220::t_19d1b5b0d06cb7 90-91
+  s_f5b14a1de13220::t_821f39997b0da0 98,101,103,105,108
+antomnievo/model/tunable_artifact_defs/ctxopt_tunable_artifact_def.py
+  s_492c14ca09cfae::t_d994a1ee191b92 4-7,15-30,32,45-47,51,59-72
+  s_f5b14a1de13220::t_53b025d3d5fb39 11-13
+  s_492c14ca09cfae::t_86b08a3db347b7 33-43,48-50,52-56
+antomnievo/system/ctxopt/ctxopt_system.py
+  s_f28fcb3cdc65e5::t_fe5d8174685ca5 679-687
+antomnievo/example/ctxopt/ctxopt_map_elites.py
+  s_c48fae179ed712::t_74d9b6e6934d19 91-104
+  s_f28fcb3cdc65e5::t_70b53f8bf00a0e 228-229
+  s_f28fcb3cdc65e5::t_2212f4f4aa81aa 198
+  s_c48fae179ed712::t_f152b7bbecf134 34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "c4aceb00e8042c00a04dac9f854aae9ba98d4224",
+  "prompts": {},
+  "sessions": {
+    "s_492c14ca09cfae": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "08f97cbc-2d01-42e0-afd9-4f65e2859078",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    },
+    "s_c48fae179ed712": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "afa50265-87cd-4f90-a48e-81eabd139f72",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    },
+    "s_f28fcb3cdc65e5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "584455b0-0128-451b-a537-cc4c81e907c0",
+        "model": "glink/Kimi-K3.1-Pro:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    },
+    "s_f5b14a1de13220": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88fbf4e6-cf34-43c9-8f4c-a97e0948cf87",
+        "model": "glink/Kimi-K3.1-Pro:glink_domestic"
+      },
+      "human_author": null
+    }
+  },
+  "trace_turns": {
+    "t_19d1b5b0d06cb7": 16,
+    "t_53b025d3d5fb39": 16,
+    "t_70b53f8bf00a0e": 92,
+    "t_74d9b6e6934d19": 81,
+    "t_821f39997b0da0": 16,
+    "t_86b08a3db347b7": 43,
+    "t_d994a1ee191b92": 28,
+    "t_f152b7bbecf134": 81,
+    "t_fe5d8174685ca5": 92
+  }
+}
