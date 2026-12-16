@@ -160,8 +160,8 @@ async def main():
     evolution_algorithm = MapElitesEvolutionAlgorithm(
         candidate_store=candidate_store,
         features=features,
-        max_candidate_num=4,
-        elite_per_cell=1,
+        max_candidate_num=6,
+        elite_per_cell=2,
         pareto_filter_elites=True,
         seed=42,
     )

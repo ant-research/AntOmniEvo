@@ -19,10 +19,12 @@ _CTXOPT_SCORING_CRITERIA = """\
 Answer accuracy, linear money budget, and a wall-time over-line guard. Per case
 (0.0 to 1.0): inaccurate answers score 0. For accurate answers the
 cost penalty rises LINEARLY from zero with money spent — the SAME
-absolute schedule on every case: ¥30 spent zeros the answer, and every
-yuan below the ¥30 line costs the same absolute credit (a ¥15 case keeps
-3/4 score, a ¥30+ case keeps nothing). There is no per-case allowance:
-a heavy case must stay cheap in absolute yuan, exactly like a light one.
+absolute schedule on every case: the over-line is ¥120
+(absolute_over_line_yuan; 3x the ¥40 per-case baseline anchor), and the
+penalty is cost_weight(0.5) x cost/¥120 — a ¥40 case keeps 1 - 0.5x(40/120)
+~= 5/6 score, at or above ¥120 the answer keeps nothing. There is no
+per-case allowance: a heavy case must stay cheap in absolute yuan,
+exactly like a light one.
 Wall time is an ABSOLUTE guard, not a gradient: free below 900s,
 punishing linearly to a zero score at 1800s — a policy
 cannot trade runtime for other metrics past half an hour per case. The score asks: cheaper, at least as
