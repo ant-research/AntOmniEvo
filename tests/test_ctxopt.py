@@ -87,24 +87,25 @@ def test_baseline_artifact_matches_schema(tmp_path):
     repo_root = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
     policy_path = os.path.join(repo_root, "tasks", "ctxopt-base", "policy.json")
     policy = json.load(open(policy_path))
-    # Three-key tunable surface; the seed also declares the frozen keys at
-    # their frozen values (searchable keys only — see frozen_key_mutation tests).
+    # Two-key tunable surface; strategy is fixed to compact, and the seed also
+    # declares the frozen keys at their frozen values.
     assert set(policy.keys()) == {
         "strategy", "compress_threshold", "compress_instruction",
         "keep_max_turn", "enable_history_turns",
     }
     assert policy["keep_max_turn"] == 1
     assert policy["enable_history_turns"] is True
-    assert policy["strategy"] in ("compact", "slide_window")
+    assert policy["strategy"] == "compact"
     assert 0 < policy["compress_threshold"] <= 1
     assert policy["compress_instruction"]
-    # The schema describes all three keys for the proposer — and nothing else.
+    # The schema exposes only the two tunables; strategy is fixed to compact.
     desc = CTXOPT_TUNABLE_ARTIFACT_SCHEMA.files[0].description
-    for key in ("strategy", "compress_threshold", "compress_instruction"):
+    for key in ("compress_threshold", "compress_instruction"):
         assert f"`{key}`" in desc, key
+    assert '"compact"' in desc
     for hidden in ("keep_max_turn", "enable_history_turns", "max_history"):
         assert hidden not in desc  # out-of-scope keys must be invisible
-    assert "slide_window" in desc  # both strategy values explained
+    assert "slide_window" not in desc  # strategy is not a tunable search dimension
 
 
 def test_system_reads_wire_trajectory_from_evidence(tmp_path):

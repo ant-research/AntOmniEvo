@@ -31,6 +31,7 @@ Run:
     python -m antomnievo.example.ctxopt.ctxopt_map_elites
 """
 import asyncio
+import json
 import logging
 import os
 
@@ -85,6 +86,20 @@ def _resolve_initial_artifacts_dirs(cfg: dict) -> list[str] | str:
 
 
 INITIAL_ARTIFACTS_DIRS = _resolve_initial_artifacts_dirs(CTXOPT_CFG)
+
+
+def _seed_threshold(d: str) -> float:
+    try:
+        with open(os.path.join(d, "policy.json"), encoding="utf-8") as f:
+            return float(json.load(f).get("compress_threshold", 0.0))
+    except (OSError, ValueError):
+        return 0.0
+
+
+# Seed roots in descending compress-threshold order whatever the config order,
+# so baselines measure the most-lightly-compacted policy first.
+if isinstance(INITIAL_ARTIFACTS_DIRS, list) and len(INITIAL_ARTIFACTS_DIRS) > 1:
+    INITIAL_ARTIFACTS_DIRS = sorted(INITIAL_ARTIFACTS_DIRS, key=_seed_threshold, reverse=True)
 
 
 async def main():
@@ -145,8 +160,8 @@ async def main():
     evolution_algorithm = MapElitesEvolutionAlgorithm(
         candidate_store=candidate_store,
         features=features,
-        max_candidate_num=4,
-        elite_per_cell=1,
+        max_candidate_num=6,
+        elite_per_cell=2,
         pareto_filter_elites=True,
         seed=42,
     )
@@ -180,7 +195,7 @@ async def main():
     )
 
     proposer = PiCodingAgentProposer(
-        api_key=ANTCHAT_API_KEYS[0],
+        api_key=ANTCHAT_API_KEYS[1],
         base_url=ANTCHAT_BASE_URL,
         tunable_artifact_schema=CTXOPT_TUNABLE_ARTIFACT_SCHEMA,
         candidate_store=candidate_store,
@@ -210,8 +225,8 @@ async def main():
             max_elapsed_seconds=int(CTXOPT_CFG.get("max_elapsed_seconds", 60 * 3600)),
         ),
         num_proposals=2,
-        max_reflection_iterations=2,
-        min_improvement_per_batch=2.0,
+        max_reflection_iterations=1,
+        min_improvement_per_batch=1.0,
         initial_artifacts_dir=INITIAL_ARTIFACTS_DIRS,
     )
 

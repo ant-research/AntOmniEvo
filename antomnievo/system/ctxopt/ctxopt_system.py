@@ -676,7 +676,15 @@ class ContextOptSystem(System):
         def _is_terminal_failure(st: dict) -> bool:
             if st.get("exit") != 2:
                 return False
-            if "sse_execution_failed" not in (st.get("errors") or []):
+            errors = st.get("errors") or []
+            # Timeout cases are terminal — rerunning re-spends the same wall
+            # time for the same 0 score (the case cannot complete under the
+            # current policy/upstream latency, so retrying only burns more
+            # wall time and tokens). Only transient failures (connection
+            # blips, outages, never-metered hangs) are retried.
+            if any("case_timeout" in str(e) for e in errors):
+                return True
+            if "sse_execution_failed" not in errors:
                 return False
             if not st.get("input_tokens"):
                 return False
