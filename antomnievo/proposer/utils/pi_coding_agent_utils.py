@@ -12,7 +12,7 @@ import asyncio
 import logging
 import os
 import sys
-import time
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -109,8 +109,18 @@ async def invoke_pi_coding_agent(
     ]
     prompt_file: Path | None = None
     if len(prompt.encode("utf-8", errors="replace")) > _MAX_PROMPT_ARG_BYTES:
-        prompt_file = Path(cwd) / f".pi_prompt_{os.getpid()}_{int(time.time())}.md"
-        prompt_file.write_text(prompt, encoding="utf-8")
+        # Use a unique, atomically-created file. PID + whole-second timestamp
+        # collides for concurrent invocations in the same cwd (same process,
+        # same second), so two calls overwrite and unlink each other's prompt:
+        # one Pi process can read the other's prompt, or find the file gone.
+        # mkstemp also creates the file with 0600 permissions instead of the
+        # umask-dependent default of write_text().
+        fd, prompt_name = tempfile.mkstemp(
+            prefix=".pi_prompt_", suffix=".md", dir=cwd,
+        )
+        prompt_file = Path(prompt_name)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(prompt)
         logger.warning(
             "pi prompt too long for argv (%d bytes) -> passing via @file %s",
             len(prompt), prompt_file.name,
@@ -133,28 +143,31 @@ async def invoke_pi_coding_agent(
     env["PI_CODING_AGENT_DIR"] = _DEFAULT_CONFIG_DIR
     if config.api_key:
         cmd.extend(["--api-key", config.api_key])
-    process = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=cwd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-    )
-    stdout, stderr = await communicate_with_timeout(process, config.timeout, "Pi Coding Agent")
-    if process.returncode != 0:
-        stderr_msg = stderr.decode() if stderr else "(no stderr output)"
-        stdout_msg = stdout.decode() if stdout else "(no stdout output)"
-        logger.error(f"Pi Coding Agent stdout: {stdout_msg}")
-        logger.error(f"Pi Coding Agent stderr: {stderr_msg}")
-        raise RuntimeError(
-            f"Pi Coding Agent exited with code {process.returncode}: "
-            f"stderr={stderr_msg}, stdout={stdout_msg}"
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=cwd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
         )
-
-    if prompt_file is not None:
-        try:
-            prompt_file.unlink()
-        except OSError:
-            logger.warning("failed to clean up pi prompt file: %s", prompt_file)
-
-    return stdout.decode()
+        stdout, stderr = await communicate_with_timeout(process, config.timeout, "Pi Coding Agent")
+        if process.returncode != 0:
+            stderr_msg = stderr.decode() if stderr else "(no stderr output)"
+            stdout_msg = stdout.decode() if stdout else "(no stdout output)"
+            logger.error(f"Pi Coding Agent stdout: {stdout_msg}")
+            logger.error(f"Pi Coding Agent stderr: {stderr_msg}")
+            raise RuntimeError(
+                f"Pi Coding Agent exited with code {process.returncode}: "
+                f"stderr={stderr_msg}, stdout={stdout_msg}"
+            )
+        return stdout.decode()
+    finally:
+        # Clean up on every path: success, non-zero exit, timeout and
+        # cancellation. Previously only the success path reached unlink(),
+        # leaving prompt files behind on timeout / non-zero exit.
+        if prompt_file is not None:
+            try:
+                prompt_file.unlink()
+            except OSError:
+                logger.warning("failed to clean up pi prompt file: %s", prompt_file)
