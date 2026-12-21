@@ -32,6 +32,8 @@ _RETRYABLE_MARKERS: tuple[str, ...] = (
     "retry-after", "retry_after", "overloaded", "service unavailable",
     "temporarily unavailable", "try again", "502", "503", "504",
     "bad gateway", "gateway timeout",
+    "connection error", "connection reset", "connection refused",
+    "connection closed", "connect timeout",
 )
 # Substrings that mark a non-transient auth/permission failure. Checked first:
 # if any is present the error is 'fatal' regardless of concurrent retryable
