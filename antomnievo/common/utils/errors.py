@@ -49,6 +49,17 @@ class AgentTimeoutError(asyncio.TimeoutError):
     """An agent subprocess exceeded its timeout and was killed."""
 
 
+class AgentOutputBudgetExceededError(RuntimeError):
+    """An agent subprocess emitted more output than the configured cap.
+
+    Subclasses RuntimeError so it joins the single exception-based retry path,
+    but its message deliberately contains no ``_RETRYABLE_MARKERS``, so
+    ``classify_agent_error`` rates it 'unknown' and ``is_retryable_agent_error``
+    is False — a runaway output loop is a bug, not a transient gateway error,
+    and retrying it would just burn the budget again.
+    """
+
+
 class AgentEmptyResponseError(RuntimeError):
     """Pi's model returned repeated empty responses (transient gateway overload).
 

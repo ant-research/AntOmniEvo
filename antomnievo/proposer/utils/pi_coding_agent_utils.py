@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from antomnievo.common.utils.errors import AgentOutputBudgetExceededError
 from antomnievo.common.utils.subprocess_utils import communicate_with_timeout
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,18 @@ _DEFAULT_EXTENSION_DIR = str(Path(__file__).resolve().parent.parent / "config" /
 # can exceed it, making subprocess raise "OSError: [Errno 7] Argument list too
 # long". 100_000 leaves a safety margin below the kernel limit.
 _MAX_PROMPT_ARG_BYTES = 100_000
+
+# Output budgets (bytes). A Pi run streams NDJSON to stdout; PIPE +
+# communicate() holds the whole thing in memory, so a chatty or runaway
+# session grows unboundedly. Both streams are instead spilled to temp files
+# (mkstemp, like the @prompt file) that the subprocess writes directly —
+# parent memory stays O(1) during the run. stdout over the first cap is a
+# hard, non-retryable failure; the diagnostic cap only bounds what error
+# paths read back from stderr / failed-run stdout tails.
+_MAX_STDOUT_BYTES = 64 * 1024 * 1024
+_MAX_STDERR_BYTES = 1024 * 1024
+_STDOUT_TAIL_BYTES = 16 * 1024
+_STDERR_TAIL_BYTES = 4 * 1024
 
 # Allowed values for the Pi CLI --thinking flag. None means "do not pass --thinking"
 # (the model uses its provider/CLI default).
@@ -70,12 +83,41 @@ class PiCodingAgentConfig:
             )
 
 
+def _open_spill(tag: str) -> tuple[int, Path]:
+    """Create the temp file a Pi subprocess streams one channel into.
+
+    mkstemp's O_EXCL name guarantees uniqueness across concurrent
+    invocations; the 0600 default matches the @prompt file. Like that file,
+    the caller unlinks it on every path — success, non-zero exit, timeout,
+    cancellation.
+    """
+    fd, name = tempfile.mkstemp(prefix=f"pi_spill_{tag}_", suffix=".log")
+    return fd, Path(name)
+
+
+def _read_spill(fd: int, tail_bytes: int) -> bytes:
+    """Read at most the last ``tail_bytes`` of a spill file."""
+    size = os.fstat(fd).st_size
+    os.lseek(fd, max(0, size - tail_bytes), os.SEEK_SET)
+    chunks: list[bytes] = []
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+
+
 async def invoke_pi_coding_agent(
     prompt: str,
     cwd: str,
     config: PiCodingAgentConfig,
 ) -> str:
     """Invoke Pi Coding Agent CLI as a subprocess and return raw JSON output.
+
+    stdout/stderr are spilled to temp files the subprocess writes directly
+    (parent memory stays flat regardless of output size), then read back
+    bounded: the success path refuses stdout beyond ``_MAX_STDOUT_BYTES``,
+    and error paths keep only the last few KB of each stream.
 
     Args:
         prompt: The prompt to send to Pi via -p flag.
@@ -143,31 +185,54 @@ async def invoke_pi_coding_agent(
     env["PI_CODING_AGENT_DIR"] = _DEFAULT_CONFIG_DIR
     if config.api_key:
         cmd.extend(["--api-key", config.api_key])
+    stdout_fd, stdout_file = _open_spill("stdout")
+    stderr_fd, stderr_file = _open_spill("stderr")
     try:
+        # PIPE + communicate() holds the whole stream in memory; passing fds
+        # hands the buffering to the filesystem, so a chatty or runaway Pi
+        # cannot grow parent memory at all during the run.
         process = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stdout=stdout_fd,
+            stderr=stderr_fd,
             env=env,
         )
-        stdout, stderr = await communicate_with_timeout(process, config.timeout, "Pi Coding Agent")
+        await communicate_with_timeout(process, config.timeout, "Pi Coding Agent")
         if process.returncode != 0:
-            stderr_msg = stderr.decode() if stderr else "(no stderr output)"
-            stdout_msg = stdout.decode() if stdout else "(no stdout output)"
+            stderr_msg = _read_spill(stderr_fd, _STDERR_TAIL_BYTES).decode(errors="replace") \
+                or "(no stderr output)"
+            stdout_msg = _read_spill(stdout_fd, _STDOUT_TAIL_BYTES).decode(errors="replace") \
+                or "(no stdout output)"
             logger.error(f"Pi Coding Agent stdout: {stdout_msg}")
             logger.error(f"Pi Coding Agent stderr: {stderr_msg}")
             raise RuntimeError(
                 f"Pi Coding Agent exited with code {process.returncode}: "
                 f"stderr={stderr_msg}, stdout={stdout_msg}"
             )
-        return stdout.decode()
+        stdout_size = os.fstat(stdout_fd).st_size
+        if stdout_size > _MAX_STDOUT_BYTES:
+            raise AgentOutputBudgetExceededError(
+                f"Pi Coding Agent emitted {stdout_size} bytes of NDJSON, "
+                f"over the {_MAX_STDOUT_BYTES} byte limit; not retried "
+                "(runaway output is not transient)"
+            )
+        return _read_spill(stdout_fd, _MAX_STDOUT_BYTES).decode(errors="replace")
     finally:
-        # Clean up on every path: success, non-zero exit, timeout and
-        # cancellation. Previously only the success path reached unlink(),
-        # leaving prompt files behind on timeout / non-zero exit.
+        # Clean up on every path: success, non-zero exit, timeout, budget
+        # violation and cancellation — same contract as the @prompt file.
+        # Writes went to a dup of the same file description, so the position
+        # and contents are shared with the child; only the names need care.
+        cleanup_files = [stdout_file, stderr_file]
         if prompt_file is not None:
+            cleanup_files.append(prompt_file)
+        for fd in (stdout_fd, stderr_fd):
             try:
-                prompt_file.unlink()
+                os.close(fd)
             except OSError:
-                logger.warning("failed to clean up pi prompt file: %s", prompt_file)
+                pass
+        for path in cleanup_files:
+            try:
+                path.unlink()
+            except OSError:
+                logger.warning("failed to clean up pi temp file: %s", path)
