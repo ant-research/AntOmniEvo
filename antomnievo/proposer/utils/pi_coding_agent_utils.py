@@ -9,13 +9,15 @@ log_retry_sleep) lives in ``antomnievo.common.utils.errors``.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import sys
 import tempfile
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Literal, TypeVar
+from typing import Literal, TypeVar
 
 from antomnievo.common.utils.errors import AgentOutputBudgetExceededError
 from antomnievo.common.utils.subprocess_utils import communicate_with_timeout
@@ -250,10 +252,8 @@ async def invoke_pi_coding_agent(
         if prompt_file is not None:
             cleanup_files.append(prompt_file)
         for fd in (stdout_fd, stderr_fd):
-            try:
+            with contextlib.suppress(OSError):
                 os.close(fd)
-            except OSError:
-                pass
         for path in cleanup_files:
             try:
                 path.unlink()

@@ -8,8 +8,9 @@ Provides:
 
 import json
 import logging
+from collections.abc import Iterable
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any
 
 from antomnievo.model.trajectory import Span, Trajectory
 from antomnievo.model.usage_stats import UsageStats
@@ -214,7 +215,10 @@ def parse_pi_json_output(raw_output: "str | Iterable[str]") -> tuple[Trajectory,
                     if isinstance(item, dict):
                         yield item
                     else:
-                        logger.warning(f"Skipping non-dict element in nested array at line {line_num}: {type(item).__name__}")
+                        logger.warning(
+                            f"Skipping non-dict element in nested array at line {line_num}: "
+                            f"{type(item).__name__}"
+                        )
             else:
                 logger.warning(f"Skipping unexpected JSON type at line {line_num}: {type(parsed).__name__}")
 
