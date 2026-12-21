@@ -15,6 +15,7 @@ import antomnievo.proposer.pi_coding_agent_proposer as mod
 from antomnievo.common.utils.errors import (
     MAX_RETRY_ATTEMPTS,
     AgentEmptyResponseError,
+    AgentTimeoutError,
     classify_agent_error,
 )
 from antomnievo.model.trajectory import Span, Trajectory
@@ -303,11 +304,18 @@ def test_timeout_kills_and_reaps_pi_subprocess():
     class _FakeProc:
         def __init__(self):
             self.returncode = None
+            self.pid = 12345  # communicate_with_timeout logs process.pid on kill
             self.killed = False
             self.reaped = False
 
         async def communicate(self):
-            await asyncio.Future()  # hangs forever — simulates a stuck Pi
+            if not self.killed:
+                await asyncio.Future()  # hangs until killed — a stuck Pi
+            # Post-SIGKILL, communicate() drains to EOF and reaps; model that,
+            # otherwise the wrapper's salvage drain waits out its grace window
+            # and the process is never reaped.
+            await self.wait()
+            return b"", b""
 
         def kill(self):
             self.killed = True
@@ -320,7 +328,10 @@ def test_timeout_kills_and_reaps_pi_subprocess():
     proc = _FakeProc()
     cfg = u.PiCodingAgentConfig(pi_path="pi", model="m", timeout=0.05)
     with patch.object(u.asyncio, "create_subprocess_exec", new=AsyncMock(return_value=proc)):
-        with pytest.raises(TimeoutError):
+        # AgentTimeoutError subclasses asyncio.TimeoutError, which is only an
+        # alias of built-in TimeoutError on Python 3.11+ — on 3.10 the raises
+        # check must name the concrete class.
+        with pytest.raises(AgentTimeoutError):
             asyncio.run(u.invoke_pi_coding_agent("p", "/tmp", cfg))
     assert proc.killed
     assert proc.reaped
