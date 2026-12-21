@@ -15,12 +15,14 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Iterable, Literal, TypeVar
 
 from antomnievo.common.utils.errors import AgentOutputBudgetExceededError
 from antomnievo.common.utils.subprocess_utils import communicate_with_timeout
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 _DEFAULT_CONFIG_DIR = str(Path(__file__).resolve().parent.parent / "config" / "pi")
 _DEFAULT_EXTENSION_DIR = str(Path(__file__).resolve().parent.parent / "config" / "pi" / "extensions")
@@ -107,11 +109,20 @@ def _read_spill(fd: int, tail_bytes: int) -> bytes:
         chunks.append(chunk)
 
 
+def _line_iter(fd: int) -> Iterable[str]:
+    """Yield the spill fd's contents as decoded lines (caller has seeked)."""
+    with os.fdopen(fd, "r", encoding="utf-8", errors="replace", closefd=False) as fh:
+        # closefd=False: the finally below owns the fd lifecycle; fdopen here
+        # is only a decoding convenience.
+        yield from fh
+
+
 async def invoke_pi_coding_agent(
     prompt: str,
     cwd: str,
     config: PiCodingAgentConfig,
-) -> str:
+    parse_fn: "Callable[[Iterable[str]], T] | None" = None,
+) -> "str | T":
     """Invoke Pi Coding Agent CLI as a subprocess and return raw JSON output.
 
     stdout/stderr are spilled to temp files the subprocess writes directly
@@ -123,9 +134,15 @@ async def invoke_pi_coding_agent(
         prompt: The prompt to send to Pi via -p flag.
         cwd: Working directory for the subprocess.
         config: Pi Coding Agent configuration (path, model, env vars, etc.).
+        parse_fn: Optional consumer of the NDJSON as a lazy line iterable
+            (e.g. ``parse_pi_json_output``). When given, it consumes the
+            spill file event-by-event INSIDE this call — the complete output
+            is never assembled as a string, so parse-time peak memory is one
+            event, not one session — and its return value is returned here.
 
     Returns:
-        Raw stdout from Pi (NDJSON in --mode json format).
+        Raw stdout from Pi (NDJSON in --mode json format), or whatever
+        ``parse_fn`` produced when given.
 
     Raises:
         RuntimeError: If Pi exits with a non-zero return code.
@@ -217,6 +234,13 @@ async def invoke_pi_coding_agent(
                 f"over the {_MAX_STDOUT_BYTES} byte limit; not retried "
                 "(runaway output is not transient)"
             )
+        if parse_fn is not None:
+            # Stream the spill file line-by-line straight into the consumer:
+            # peak memory is one NDJSON event, never the whole session. The
+            # file (and fd) must still be alive here, hence in-scope parsing
+            # controlled from this function rather than the caller.
+            os.lseek(stdout_fd, 0, os.SEEK_SET)
+            return parse_fn(_line_iter(stdout_fd))
         return _read_spill(stdout_fd, _MAX_STDOUT_BYTES).decode(errors="replace")
     finally:
         # Clean up on every path: success, non-zero exit, timeout, budget

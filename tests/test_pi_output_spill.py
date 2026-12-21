@@ -149,3 +149,41 @@ def test_stderr_tail_bounded_in_nonzero_exit_message(isolated_tempdir):
     assert isinstance(exc, RuntimeError)
     assert "[[THERE]]" in str(exc)
     assert str(exc).count("z") < 100, "full unbounded stderr reached the error message"
+
+
+def test_parse_fn_consumes_spill_without_full_string(isolated_tempdir):
+    """With parse_fn the output must stream: the consumer sees each line, the
+    full stdout string is never assembled, and results pass through."""
+    from antomnievo.common.utils.trajectory_parser import parse_pi_json_output
+
+    # One minimal assistant event the real parser understands.
+    payload = b'{"type": "assistant", "message": {"content": []}}\n'
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+    seen_lines = []
+
+    def spy_lines(lines):
+        for line in lines:
+            seen_lines.append(line)
+            yield line
+
+    def spawn(cmd, kwargs):
+        # Force a big disk footprint: memory must not track it.
+        return _FakeProc(stdout_payload=payload * 5000)
+
+    async def main():
+        return await u.invoke_pi_coding_agent(
+            "p", str(isolated_tempdir), cfg,
+            parse_fn=lambda lines: parse_pi_json_output(spy_lines(lines)),
+        )
+
+    with patch.object(u.asyncio, "create_subprocess_exec",
+                     new=_fake_exec_factory(spawn)), \
+         patch.object(u, "communicate_with_timeout", new=_fake_communicate):
+        result, exc = asyncio.run(main()), None
+
+    assert exc is None
+    trajectory, stats = result
+    assert len(seen_lines) == 5000  # streamed line-by-line, not as one blob
+    assert all(isinstance(line, str) for line in seen_lines)
+    assert trajectory is not None
+    assert _leftover_spills(isolated_tempdir) == []
