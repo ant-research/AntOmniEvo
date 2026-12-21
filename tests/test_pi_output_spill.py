@@ -156,8 +156,11 @@ def test_parse_fn_consumes_spill_without_full_string(isolated_tempdir):
     full stdout string is never assembled, and results pass through."""
     from antomnievo.common.utils.trajectory_parser import parse_pi_json_output
 
-    # One minimal assistant event the real parser understands.
-    payload = b'{"type": "assistant", "message": {"content": []}}\n'
+    # One minimal start/end event pair the real parser understands.
+    payload = (
+        b'{"type": "message_start", "message": {"role": "assistant"}}\n'
+        b'{"type": "message_end", "message": {"role": "assistant", "content": []}}\n'
+    )
     cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
     seen_lines = []
 
@@ -183,7 +186,7 @@ def test_parse_fn_consumes_spill_without_full_string(isolated_tempdir):
 
     assert exc is None
     trajectory, stats = result
-    assert len(seen_lines) == 5000  # streamed line-by-line, not as one blob
+    assert len(seen_lines) == 10000  # streamed line-by-line, not as one blob
     assert all(isinstance(line, str) for line in seen_lines)
     assert trajectory is not None
     assert _leftover_spills(isolated_tempdir) == []
@@ -248,3 +251,165 @@ def test_concurrent_invocations_keep_outputs_isolated(isolated_tempdir):
     # each invocation opened a distinct fd
     assert len(set(created)) == n
     assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_streamed_and_string_parsing_are_equivalent(tmp_path):
+    """_pi_lines must not change parser semantics: feeding the SAME NDJSON
+    as a complete string and as a line iterable must yield identical
+    Trajectory + UsageStats (covers strip/blank-line/CRLF drift)."""
+    import datetime
+
+    from antomnievo.common.utils.trajectory_parser import parse_pi_json_output
+
+    ndjson_lines = [
+        "",
+        "   ",  # blank + whitespace-only lines are noise
+        '{"type": "message_start", "message": {"role": "assistant"}}',
+        '{"type": "message_end", "message": {"role": "assistant", '
+        '"content": [{"type": "text", "text": "hello"}, '
+        '{"type": "thinking", "thinking": "hm"}], '
+        '"usage": {"input": 10, "output": 5, "cacheRead": 2, "cacheWrite": 1}}}',
+        "",  # blank line mid-stream — parser must skip and both paths agree
+        '{"type": "message_start", "message": {"role": "assistant"}}',
+        '{"type": "message_end", "message": {"role": "assistant", '
+        '"content": [{"type": "text", "text": "world"}], '
+        '"usage": {"input": 7, "output": 3}}}',
+        "not-json-at-all,",  # malformed line: skipped (preexisting behavior)
+        # ONE event split across two physical lines? NDJSON never does this;
+        # such a file is malformed and the string/iter paths must agree.
+        '{"type": "trailing-broken"',
+    ]
+    as_str = "\n".join(ndjson_lines) + "\r\n"  # trailing CRLF included
+    # File-like: one already-split line per yield (exactly what _line_iter
+    # produces from the spill fd), preserving the trailing CRLF line.
+    as_lines = iter(ndjson_lines + ["\r\n"])
+
+    def stable(traj):
+        """Span trees minus volatile fields (uuid ids, wall-clock times)."""
+        def proj(span):
+            return {
+                "name": span.name, "span_type": span.span_type,
+                "input": span.input, "output": span.output,
+                "children": [proj(c) for c in span.children],
+            }
+        return {
+            "spans": [proj(s) for s in traj.root_span_list],
+            "errors": traj.errors,
+        }
+
+    via_str = parse_pi_json_output(as_str)
+    via_iter = parse_pi_json_output(iter(as_lines))
+    assert stable(via_str[0]) == stable(via_iter[0]), \
+        "streaming changed Trajectory semantics"
+    assert via_str[1] == via_iter[1], "streaming changed UsageStats"
+    # sanity: the parse actually consumed the content — two model spans,
+    # first with hello-text + hm-thinking children, and both usages summed
+    assert len(via_str[0].root_span_list) == 2
+    first = via_str[0].root_span_list[0]
+    assert first.output == "hello"
+    assert [c.output for c in first.children if c.span_type == "thinking"] == ["hm"]
+    assert via_str[1].input_tokens == 17
+    assert via_str[1].output_tokens == 8
+    assert via_str[1].cache_read_input_tokens == 2
+    assert via_str[1].cache_creation_input_tokens == 1
+
+
+def test_budget_uses_small_monkeypatched_limit(isolated_tempdir, monkeypatch):
+    """Budget paths guarded with a tiny limit — no 64 MiB allocations."""
+    monkeypatch.setattr(u, "_MAX_STDOUT_BYTES", 1024)
+
+    # exactly at limit passes
+    ok, exc = _invoke(stdout_payload=b"x" * 1024)
+    assert exc is None and len(ok) == 1024
+
+    # one byte over fails, non-retryable, spill cleaned
+    _, exc = _invoke(stdout_payload=b"y" * 1025)
+    assert isinstance(exc, AgentOutputBudgetExceededError)
+    assert "1025" in str(exc) and "1024" in str(exc)
+    assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_budget_violation_never_calls_parse_fn(isolated_tempdir, monkeypatch):
+    monkeypatch.setattr(u, "_MAX_STDOUT_BYTES", 64)
+
+    def boom(lines):
+        raise AssertionError("parse_fn must not run on over-budget output")
+        yield  # pragma: no cover
+
+    def run():
+        cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+
+        def spawn(cmd, kwargs):
+            return _FakeProc(stdout_payload=b"x" * 65)
+
+        async def main():
+            return await u.invoke_pi_coding_agent(
+                "p", str(isolated_tempdir), cfg, parse_fn=boom
+            )
+
+        with patch.object(u.asyncio, "create_subprocess_exec",
+                          new=_fake_exec_factory(spawn)), \
+             patch.object(u, "communicate_with_timeout", new=_fake_communicate):
+            return asyncio.run(main())
+
+    with pytest.raises(AgentOutputBudgetExceededError):
+        run()
+    assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_huge_stdout_on_crash_reaches_error_message_only_as_tail(isolated_tempdir):
+    """A crashing Pi with runaway stdout must not embed megabytes in the
+    RuntimeError message — only the last _STDOUT_TAIL_BYTES."""
+    huge = b"S" * (2 * 1024 * 1024) + b"[[TAIL-MARKER]]"
+    _, exc = _invoke(stdout_payload=huge, returncode=1)
+    assert isinstance(exc, RuntimeError)
+    assert "[[TAIL-MARKER]]" in str(exc)
+    assert str(exc).count("S") <= u._STDOUT_TAIL_BYTES, \
+        "unbounded stdout reached the error message"
+
+
+def test_spill_files_removed_when_exec_fails(isolated_tempdir):
+    """create_subprocess_exec raising (e.g. missing binary) must not leak
+    either spill file."""
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+
+    async def failing_exec(*cmd, **kwargs):
+        raise FileNotFoundError("pi: no such binary")
+
+    async def main():
+        return await u.invoke_pi_coding_agent("p", str(isolated_tempdir), cfg)
+
+    with patch.object(u.asyncio, "create_subprocess_exec", new=failing_exec):
+        with pytest.raises(FileNotFoundError):
+            asyncio.run(main())
+    assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_spill_files_removed_on_cancellation(isolated_tempdir):
+    """Task cancellation is the third propagation path (vs timeout/banner
+    errors) — the finally must still close+unlink both spill fds."""
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+
+    def spawn(cmd, kwargs):
+        return _FakeProc(stdout_payload=b"partial")
+
+    async def hanging_communicate(process, timeout, label):
+        await asyncio.Event().wait()  # never resolves; cancelled from outside
+
+    async def main():
+        return await u.invoke_pi_coding_agent("p", str(isolated_tempdir), cfg)
+
+    async def canceller():
+        task = asyncio.ensure_future(main())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with patch.object(u.asyncio, "create_subprocess_exec",
+                      new=_fake_exec_factory(spawn)), \
+         patch.object(u, "communicate_with_timeout", new=hanging_communicate):
+        asyncio.run(canceller())
+
+    leftovers = _leftover_spills(isolated_tempdir)
+    assert leftovers == [], f"spill files leaked on cancellation: {leftovers}"
