@@ -498,3 +498,35 @@ def test_long_prompt_plus_parse_fn_cleans_both_temp_files(isolated_tempdir):
     assert _leftover_spills(isolated_tempdir) == []
     assert [f for f in os.listdir(isolated_tempdir)
             if f.startswith(".pi_prompt_")] == []
+
+
+def test_empty_stdout_streams_zero_lines_to_parse_fn(isolated_tempdir):
+    """Empty output (Pi exited instantly with nothing) must surface as an
+    EMPTY stream to parse_fn, never as an error or a single newline."""
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+    lines_seen = []
+
+    def spawn(cmd, kwargs):
+        return _FakeProc(stdout_payload=b"")
+
+    async def main():
+        return await u.invoke_pi_coding_agent(
+            "p", str(isolated_tempdir), cfg, parse_fn=lines_seen.extend
+        )
+
+    with patch.object(u.asyncio, "create_subprocess_exec",
+                      new=_fake_exec_factory(spawn)), \
+         patch.object(u, "communicate_with_timeout", new=_fake_communicate):
+        asyncio.run(main())
+
+    assert lines_seen == []
+    assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_nonzero_exit_with_both_streams_empty_uses_placeholders(isolated_tempdir):
+    """The '' -> '(no stderr output)' / '(no stdout output)' placeholder
+    branch of the error message."""
+    _, exc = _invoke(stdout_payload=b"", stderr_payload=b"", returncode=7)
+    assert isinstance(exc, RuntimeError)
+    assert "(no stderr output)" in str(exc)
+    assert "(no stdout output)" in str(exc)
