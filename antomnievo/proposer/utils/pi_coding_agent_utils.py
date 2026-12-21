@@ -38,11 +38,10 @@ _MAX_PROMPT_ARG_BYTES = 100_000
 # communicate() holds the whole thing in memory, so a chatty or runaway
 # session grows unboundedly. Both streams are instead spilled to temp files
 # (mkstemp, like the @prompt file) that the subprocess writes directly —
-# parent memory stays O(1) during the run. stdout over the first cap is a
-# hard, non-retryable failure; the diagnostic cap only bounds what error
-# paths read back from stderr / failed-run stdout tails.
+# parent memory stays O(1) during the run. stdout over the hard cap below is
+# a non-retryable failure; error paths only ever read the fixed-size tails
+# (_STDOUT_TAIL_BYTES / _STDERR_TAIL_BYTES), never whole streams.
 _MAX_STDOUT_BYTES = 64 * 1024 * 1024
-_MAX_STDERR_BYTES = 1024 * 1024
 _STDOUT_TAIL_BYTES = 16 * 1024
 _STDERR_TAIL_BYTES = 4 * 1024
 

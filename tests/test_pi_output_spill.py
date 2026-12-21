@@ -413,3 +413,88 @@ def test_spill_files_removed_on_cancellation(isolated_tempdir):
 
     leftovers = _leftover_spills(isolated_tempdir)
     assert leftovers == [], f"spill files leaked on cancellation: {leftovers}"
+
+
+def test_real_subprocess_writes_into_spill_fds(isolated_tempdir):
+    """END-TO-END with a REAL child process (all other tests fake
+    create_subprocess_exec, which cannot notice fd-inheritance/dup2/close_fds
+    regressions in how the bare int fds are handed to asyncio).
+
+    /bin/echo as the "agent": it prints its argv to the passed stdout fd.
+    """
+    import shutil
+
+    if not shutil.which("echo") and not os.path.exists("/bin/echo"):
+        pytest.skip("no /bin/echo on this platform")
+
+    cfg = u.PiCodingAgentConfig(pi_path="/bin/echo", model="m", timeout=10)
+    collector = {}
+
+    def collect(lines):
+        collector["lines"] = list(lines)
+
+    async def main():
+        return await u.invoke_pi_coding_agent(
+            "p", str(isolated_tempdir), cfg, parse_fn=collect
+        )
+
+    out = asyncio.run(main())
+    assert out is None  # parse_fn's return passes through
+    # echo printed the real argv into the spill fd: prove the child's bytes
+    # landed on OUR file, i.e. fd inheritance truly works.
+    assert any("--mode" in line for line in collector["lines"]), collector
+    assert any("json" in line for line in collector["lines"])
+    assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_spill_files_removed_when_parse_fn_raises(isolated_tempdir):
+    """A consumer exception mid-stream is yet another path the finally
+    must survive (and must propagate, not be swallowed)."""
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+
+    def bad_consumer(lines):
+        for _ in lines:
+            pass
+        raise ValueError("consumer bug")
+
+    def spawn(cmd, kwargs):
+        return _FakeProc(stdout_payload=b"a\nb\n")
+
+    async def main():
+        return await u.invoke_pi_coding_agent(
+            "p", str(isolated_tempdir), cfg, parse_fn=bad_consumer
+        )
+
+    with patch.object(u.asyncio, "create_subprocess_exec",
+                      new=_fake_exec_factory(spawn)), \
+         patch.object(u, "communicate_with_timeout", new=_fake_communicate):
+        with pytest.raises(ValueError):
+            asyncio.run(main())
+
+    assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_long_prompt_plus_parse_fn_cleans_both_temp_files(isolated_tempdir):
+    """The @file path AND the spill path share one finally; with parse_fn
+    active both temp-file kinds must vanish together."""
+    long_prompt = "P" * (u._MAX_PROMPT_ARG_BYTES + 1)
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+    files_seen = {}
+
+    async def fake_exec(*cmd, **kwargs):
+        files_seen["prompt"] = [a for a in cmd if isinstance(a, str) and a.startswith("@")]
+        return _FakeProc(stdout_payload=b"{}")
+
+    async def main():
+        return await u.invoke_pi_coding_agent(
+            long_prompt, str(isolated_tempdir), cfg, parse_fn=lambda lines: "done"
+        )
+
+    with patch.object(u.asyncio, "create_subprocess_exec", new=fake_exec), \
+         patch.object(u, "communicate_with_timeout", new=_fake_communicate):
+        assert asyncio.run(main()) == "done"
+
+    assert files_seen["prompt"], "long prompt did not go through @file"
+    assert _leftover_spills(isolated_tempdir) == []
+    assert [f for f in os.listdir(isolated_tempdir)
+            if f.startswith(".pi_prompt_")] == []
