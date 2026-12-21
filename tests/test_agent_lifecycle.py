@@ -215,8 +215,14 @@ class TestCancellationKillsProcessTree:
         proc = _StubProcess()
 
         async def communicate():
+            # Model a real subprocess: streams hang while the process runs,
+            # then after SIGKILL communicate() returns (EOF) and REAPS via
+            # wait() — a bare never-returning Event leaves the drain forever
+            # starving, so the reaping assertion below can never hold.
             started.set()
-            await asyncio.Event().wait()
+            while proc.returncode is None:
+                await asyncio.sleep(0.01)
+            return await proc.wait(), b""
 
         async def wait():
             if reap_times_out:
@@ -233,7 +239,12 @@ class TestCancellationKillsProcessTree:
         await started.wait()
         task.cancel("stop requested")
 
-        with pytest.raises(asyncio.CancelledError, match="stop requested"):
+        # task.cancel(msg) preserves the message through wait_for only on
+        # Python 3.11+; 3.10's wait_for strips it when forwarding outer
+        # cancellation (verified: CancelledError arrives with args == ()).
+        import sys as _sys
+        _match = "stop requested" if _sys.version_info >= (3, 11) else None
+        with pytest.raises(asyncio.CancelledError, match=_match):
             await task
 
         kill.assert_called_once_with(proc)
@@ -244,6 +255,15 @@ class TestCancellationKillsProcessTree:
     async def test_outer_timeout_cleans_up_without_becoming_agent_timeout(self, monkeypatch):
         proc = _StubProcess()
         proc.wait = AsyncMock(return_value=-9)
+
+        async def communicate():
+            # post-kill EOF + reap (see test_cancellation_kills_and_reaps)
+            while proc.returncode is None:
+                await asyncio.sleep(0.01)
+            await proc.wait()
+            return b"", b""
+
+        proc.communicate = communicate
         kill = MagicMock(side_effect=lambda process: process.kill())
         monkeypatch.setattr(subprocess_utils, "kill_process_tree", kill)
 
@@ -261,7 +281,11 @@ class TestCancellationKillsProcessTree:
 
         async def communicate():
             started.set()
-            await asyncio.Event().wait()
+            # post-kill EOF + reap (see test_cancellation_kills_and_reaps)
+            while stub_subprocess.returncode is None:
+                await asyncio.sleep(0.01)
+            await stub_subprocess.wait()
+            return b"", b""
 
         stub_subprocess.communicate = communicate
         stub_subprocess.wait = AsyncMock(return_value=-9)

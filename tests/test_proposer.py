@@ -284,7 +284,13 @@ class TestPermissionConfiguration:
         _, env = asyncio.run(self._invoke_with_mock(config))
         assert env.get("ANTHROPIC_API_KEY") == "test-key-123"
 
-    def test_no_env_vars_when_not_configured(self):
+    def test_no_env_vars_when_not_configured(self, monkeypatch):
+        """Start from a controlled bare environment: invoke_claude_code copies
+        os.environ, so a shell that happens to export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+        (e.g. an outer Claude Code session) would make this test flap."""
+        monkeypatch.setattr(
+            os, "environ", {"PATH": "/usr/bin:/bin", "HOME": "/tmp"}, raising=True
+        )
         """When max_context_tokens and autocompact_pct are None, their env vars
         should NOT be set."""
         config = ClaudeCodeConfig(claude_code_path="claude", model="test-model", api_key=None)
