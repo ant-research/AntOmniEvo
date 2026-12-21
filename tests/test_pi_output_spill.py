@@ -187,3 +187,64 @@ def test_parse_fn_consumes_spill_without_full_string(isolated_tempdir):
     assert all(isinstance(line, str) for line in seen_lines)
     assert trajectory is not None
     assert _leftover_spills(isolated_tempdir) == []
+
+
+def test_concurrent_invocations_keep_outputs_isolated(isolated_tempdir):
+    """N concurrent invokes must each stream their OWN NDJSON through
+    parse_fn — no cross-talk, no partial reads, no fd collisions."""
+    import json as _json
+
+    n = 20
+    payloads = [
+        _json.dumps({"idx": i}).encode() + b"\n" for i in range(n)
+    ]
+
+    def spawn_for(payload):
+        def spawn(cmd, kwargs):
+            # emulate the child writing its own payload to its own fd
+            os.write(kwargs["stdout"], payload)
+            return _FakeProc()
+        return spawn
+
+    created = []
+    orig_exec = u.asyncio.create_subprocess_exec
+
+    async def fake_exec(*cmd, **kwargs):
+        # Yield control so the N invocations truly interleave (fake
+        # communicate also releases once); without this, gather runs each
+        # invoke to completion before scheduling the next and the run is
+        # sequential in disguise.
+        await asyncio.sleep(0)
+        fd = kwargs["stdout"]
+        created.append(fd)
+        # write AFTER the yield: fd is still valid because invoke holds it
+        # open for exactly the concurrent window
+        os.write(fd, payloads[len(created) - 1])
+        return _FakeProc()
+
+    cfg = u.PiCodingAgentConfig(pi_path="pi", model="m")
+
+    def first_int(line_iter):
+        for line in line_iter:
+            return _json.loads(line)["idx"]
+        raise AssertionError("no lines streamed")
+
+    async def main():
+        tasks = [
+            u.invoke_pi_coding_agent(
+                f"p{i}", str(isolated_tempdir), cfg, parse_fn=first_int
+            )
+            for i in range(n)
+        ]
+        return await asyncio.gather(*tasks)
+
+    with patch.object(u.asyncio, "create_subprocess_exec", new=fake_exec), \
+         patch.object(u, "communicate_with_timeout", new=_fake_communicate):
+        results = asyncio.run(main())
+
+    assert sorted(results) == list(range(n)), (
+        f"outputs crossed between concurrent invocations: {sorted(results)}"
+    )
+    # each invocation opened a distinct fd
+    assert len(set(created)) == n
+    assert _leftover_spills(isolated_tempdir) == []
