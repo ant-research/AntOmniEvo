@@ -127,8 +127,12 @@ class PiCodingAgentProposer(BaseProposer):
         the proposer's ``trajectory.errors`` short-circuit. On exhaustion
         (``reraise=True``) the original ``RuntimeError`` is re-raised.
         """
-        raw_output = await invoke_pi_coding_agent(prompt, cwd, self._config)
-        trajectory, stats = parse_pi_json_output(raw_output)
+        # parse_fn streams the NDJSON spill file line-by-line straight into
+        # the parser inside invoke_pi_coding_agent's scope: peak memory is one
+        # event, never the whole session output.
+        trajectory, stats = await invoke_pi_coding_agent(
+            prompt, cwd, self._config, parse_fn=parse_pi_json_output
+        )
         verdicts = [classify_agent_error(e) for e in trajectory.errors]
         if "retryable" in verdicts and "fatal" not in verdicts:
             err = next(

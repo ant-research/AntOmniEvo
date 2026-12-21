@@ -49,6 +49,9 @@ def _install_fakes(procs):
                 else:
                     inline = value
                 break
+        # invoke_pi_coding_agent now streams stdout into a spill-file fd
+        # instead of PIPE; emulate the child writing its NDJSON there.
+        os.write(kwargs["stdout"], b"{}")
         proc = _FakeProc(prompt_path, inline)
         procs.append(proc)
         return proc

@@ -91,11 +91,11 @@ def test_retries_transient_runtime_error_then_succeeds():
     p = _make_proposer()
     calls = {"n": 0}
 
-    async def fake_invoke(prompt, cwd, config):
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
         calls["n"] += 1
         if calls["n"] < 3:
             raise RuntimeError("HTTP 429 Too Many Requests")
-        return "raw-ok"
+        return parse_fn("raw-ok")
 
     def fake_parse(raw):
         return _healthy_trajectory(), UsageStats()
@@ -113,7 +113,7 @@ def test_retries_transient_runtime_error_then_succeeds():
 def test_no_retry_on_fatal_auth_error():
     p = _make_proposer()
 
-    async def fake_invoke(prompt, cwd, config):
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
         raise RuntimeError("antchat 401 unauthorized")
 
     with patch.object(mod, "invoke_pi_coding_agent", fake_invoke), \
@@ -127,7 +127,7 @@ def test_no_retry_on_fatal_auth_error():
 def test_unknown_error_not_retried():
     p = _make_proposer()
 
-    async def fake_invoke(prompt, cwd, config):
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
         raise RuntimeError("ModuleNotFoundError: no module named 'foo'")
 
     with patch.object(mod, "invoke_pi_coding_agent", fake_invoke), \
@@ -142,9 +142,11 @@ def test_retries_trajectory_rate_limit_then_succeeds():
     p = _make_proposer()
     state = {"n": 0}
 
-    async def fake_invoke(prompt, cwd, config):
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
         state["n"] += 1
-        return "raw"
+        # The production path streams via parse_fn; emulate that handoff
+        # (parse_fn here is the patched fake parser).
+        return parse_fn("raw")
 
     def fake_parse(raw):
         if state["n"] < 2:
@@ -165,9 +167,11 @@ def test_no_retry_when_trajectory_error_is_fatal():
     p = _make_proposer()
     state = {"n": 0}
 
-    async def fake_invoke(prompt, cwd, config):
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
         state["n"] += 1
-        return "raw"
+        # The production path streams via parse_fn; emulate that handoff
+        # (parse_fn here is the patched fake parser).
+        return parse_fn("raw")
 
     def fake_parse(raw):
         return Trajectory(root_span_list=[], errors=["401 unauthorized"]), UsageStats()
@@ -185,7 +189,7 @@ def test_no_retry_when_trajectory_error_is_fatal():
 def test_exhausts_retries_on_runtime_error_then_reraises():
     p = _make_proposer()
 
-    async def fake_invoke(prompt, cwd, config):
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
         raise RuntimeError("429 Too Many Requests")
 
     with patch.object(mod, "invoke_pi_coding_agent", fake_invoke), \
@@ -203,8 +207,10 @@ def test_exhausts_trajectory_rate_limit_reraises():
     via the exception path, same as exhausting on a non-zero Pi exit."""
     p = _make_proposer()
 
-    async def fake_invoke(prompt, cwd, config):
-        return "raw"
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
+        # The production path streams via parse_fn; emulate that handoff
+        # (parse_fn here is the patched fake parser).
+        return parse_fn("raw")
 
     def fake_parse(raw):
         return Trajectory(root_span_list=[], errors=["429 rate limit"]), UsageStats()
@@ -227,9 +233,11 @@ def test_retries_degenerate_trajectory_then_succeeds():
     p = _make_proposer()
     state = {"n": 0}
 
-    async def fake_invoke(prompt, cwd, config):
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
         state["n"] += 1
-        return "raw"
+        # The production path streams via parse_fn; emulate that handoff
+        # (parse_fn here is the patched fake parser).
+        return parse_fn("raw")
 
     def fake_parse(raw):
         if state["n"] < 3:
@@ -249,8 +257,10 @@ def test_retries_degenerate_trajectory_then_succeeds():
 def test_exhausts_degenerate_trajectory_reraises():
     p = _make_proposer()
 
-    async def fake_invoke(prompt, cwd, config):
-        return "raw"
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
+        # The production path streams via parse_fn; emulate that handoff
+        # (parse_fn here is the patched fake parser).
+        return parse_fn("raw")
 
     def fake_parse(raw):
         return _degenerate_trajectory(), UsageStats()
@@ -269,8 +279,10 @@ def test_single_trailing_empty_span_tolerated():
     healthy end (work was done) — must NOT be flagged degenerate."""
     p = _make_proposer()
 
-    async def fake_invoke(prompt, cwd, config):
-        return "raw"
+    async def fake_invoke(prompt, cwd, config, parse_fn=None):
+        # The production path streams via parse_fn; emulate that handoff
+        # (parse_fn here is the patched fake parser).
+        return parse_fn("raw")
 
     def fake_parse(raw):
         tool = Span(name="write", span_type="tool_call", input={"path": "/x"})

@@ -9,7 +9,7 @@ Provides:
 import json
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterable
 
 from antomnievo.model.trajectory import Span, Trajectory
 from antomnievo.model.usage_stats import UsageStats
@@ -122,7 +122,26 @@ def parse_stream_json(raw_output: str) -> tuple[Trajectory, UsageStats]:
     return Trajectory(root_span_list=root_spans, errors=errors), stats
 
 
-def parse_pi_json_output(raw_output: str) -> tuple[Trajectory, UsageStats]:
+def _pi_lines(raw_output: "str | Iterable[str]") -> Iterable[str]:
+    """Normalize raw NDJSON into an iterable of stripped, non-empty lines.
+
+    Accepts the historical complete-string form OR any iterable of lines
+    (an open spill file works: it streams event-by-event off disk, so peak
+    memory is one event, not the whole session output).
+    """
+    if isinstance(raw_output, str):
+        for line in raw_output.strip().splitlines():
+            line = line.strip()
+            if line:
+                yield line
+    else:
+        for line in raw_output:
+            line = line.strip()
+            if line:
+                yield line
+
+
+def parse_pi_json_output(raw_output: "str | Iterable[str]") -> tuple[Trajectory, UsageStats]:
     """Parse Pi Coding Agent JSON mode output into a Trajectory and UsageStats.
 
     Pi emits NDJSON events. Key event types:
@@ -180,12 +199,9 @@ def parse_pi_json_output(raw_output: str) -> tuple[Trajectory, UsageStats]:
                 return ch
         return None
 
-    def _iter_events(raw: str):
+    def _iter_events(raw: "str | Iterable[str]"):
         """Yield event dicts from NDJSON, flattening any nested arrays."""
-        for line_num, line in enumerate(raw.strip().splitlines(), 1):
-            line = line.strip()
-            if not line:
-                continue
+        for line_num, line in enumerate(_pi_lines(raw), 1):
             try:
                 parsed = json.loads(line)
             except json.JSONDecodeError:
