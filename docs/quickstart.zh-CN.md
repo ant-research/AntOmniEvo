@@ -12,7 +12,7 @@ pip install -e ./visualizer && cd visualizer && npm install   # 可选:可视化
 npm install -g @mariozechner/pi-coding-agent   # 可选:`pi` CLI,仅当你用 PiCodingAgentProposer 时需要
 ```
 
-若 `System` / `Evaluator` 会调你自己的运行时 / 打分工具,自行安装,AntOmniEvo 不管理它们。两个内置 proposer 同理:`PiCodingAgentProposer` 依赖 `pi` 命令(见上方安装),`ClaudeCodeProposer` 依赖 `claude` 2.1.295 或更新版本（安全 hook 失败时必须拦截工具调用）。若配置禁用了该 hook，proposer 会拒绝启动；不会覆盖用户的 hook 开关。组织托管策略需由操作者确认允许此 hook。
+若 `System` / `Evaluator` 会调你自己的运行时 / 打分工具,自行安装,AntOmniEvo 不管理它们。两个内置 proposer 同理:`PiCodingAgentProposer` 依赖 `pi` 命令(见上方安装),`ClaudeCodeProposer` 依赖 `claude` 2.1.295 或更新版本（安全 hook 失败时必须拦截工具调用）。若已知配置禁用了该 hook，或仅允许插件提供 hook（包括托管配置 `strictPluginOnlyCustomization`），proposer 会保守地拒绝启动，不覆盖用户的 hook 开关。这项预检并不能证明所有托管策略下 hook 均已注册，操作者仍需确认组织策略允许该 hook。
 
 ## 写你自己的 optimizer 入口
 

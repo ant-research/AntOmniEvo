@@ -3,15 +3,25 @@
 import asyncio
 import json
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from antomnievo.common.utils.errors import MAX_RETRY_ATTEMPTS
+from antomnievo.common.utils.errors import AgentTimeoutError, MAX_RETRY_ATTEMPTS
+from antomnievo.evolution_algorithm.pareto_frontier import ParetoFrontierEvolutionAlgorithm
+from antomnievo.interface.data_inst import DataInst
+from antomnievo.model.antomnievo_data import ProposalResult, RolloutEvalResult
+from antomnievo.model.budget import Budget
+from antomnievo.model.evaluation_result import EvaluationResult
+from antomnievo.model.rollout_result import RolloutResult
+from antomnievo.model.system_result import SystemResult
 from antomnievo.model.trajectory import Trajectory
 from antomnievo.model.usage_stats import UsageStats
+from antomnievo.optimizer.optimizer import Optimizer
 from antomnievo.proposer.claude_code_proposer import ClaudeCodeProposer
 from antomnievo.proposer.utils import claude_code_utils
+from antomnievo.store.candidate_store import LocalCandidateStore
 
 
 def _stream(text, usage=None, *, error=False):
@@ -42,6 +52,11 @@ def fake_cli(monkeypatch):
             code, out, err = next(responses)
             os.write(stdout, out)
             os.write(stderr, err)
+            if code is None:
+                return Mock(
+                    returncode=1, pid=123,
+                    communicate=AsyncMock(side_effect=[asyncio.TimeoutError(), (None, None)]),
+                )
             return Mock(returncode=code, communicate=AsyncMock(return_value=(None, None)))
 
         cli = AsyncMock(side_effect=spawn)
@@ -57,6 +72,124 @@ def _proposer():
 
 RETRY_USAGE = UsageStats(input_tokens=9, output_tokens=2, cache_creation_input_tokens=11, cache_read_input_tokens=13)
 SUCCESS_USAGE = UsageStats(input_tokens=17, output_tokens=3, cache_creation_input_tokens=19, cache_read_input_tokens=23)
+PARTIAL_USAGE = UsageStats(input_tokens=5000, output_tokens=23, cache_creation_input_tokens=7, cache_read_input_tokens=4000)
+
+
+def _assistant_message(message_id, usage, text="attempt"):
+    return {
+        "type": "assistant",
+        "message": {
+            "id": message_id, "usage": usage.model_dump(),
+            "content": [{"type": "text", "text": text}],
+        },
+    }
+
+
+def _events(*events):
+    return ("\n".join(json.dumps(event) for event in events) + "\n").encode()
+
+
+def _partial_stream():
+    # Repeated same-ID events are a cumulative snapshot, not another model call.
+    return _events(
+        _assistant_message("msg_partial", PARTIAL_USAGE),
+        _assistant_message("msg_partial", PARTIAL_USAGE),
+    )
+
+
+@pytest.mark.asyncio
+async def test_assistant_usage_survives_nonzero_exit_without_terminal_result(fake_cli, tmp_path):
+    success = UsageStats(input_tokens=17, output_tokens=3)
+    cli = fake_cli([
+        (1, _partial_stream(), b"429 rate limit"),
+        (0, _stream("done", success), b""),
+    ])
+    trajectory, stats = await _proposer().invoke_agent("test", str(tmp_path))
+    assert not trajectory.errors
+    assert cli.await_count == 2
+    assert stats == UsageStats(input_tokens=5017, output_tokens=26, cache_creation_input_tokens=7, cache_read_input_tokens=4000)
+
+
+@pytest.mark.asyncio
+async def test_assistant_usage_survives_timeout_without_terminal_result(fake_cli, tmp_path):
+    cli = fake_cli([(None, _partial_stream(), b"")])
+    with pytest.raises(AgentTimeoutError) as exc:
+        await _proposer().invoke_agent("test", str(tmp_path))
+    assert cli.await_count == 1
+    assert exc.value.usage_stats == PARTIAL_USAGE
+
+
+@pytest.mark.asyncio
+async def test_partial_usage_accumulates_across_exhausted_attempts(fake_cli, tmp_path):
+    cli = fake_cli([(1, _partial_stream(), b"429 rate limit")] * MAX_RETRY_ATTEMPTS)
+    with pytest.raises(RuntimeError) as exc:
+        await _proposer().invoke_agent("test", str(tmp_path))
+    assert cli.await_count == MAX_RETRY_ATTEMPTS
+    assert exc.value.usage_stats == UsageStats(**{
+        field: value * MAX_RETRY_ATTEMPTS for field, value in PARTIAL_USAGE.model_dump().items()
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", [False, True])
+async def test_message_snapshot_deduplication_and_terminal_precedence(fake_cli, tmp_path, terminal):
+    later = UsageStats(input_tokens=5000, output_tokens=24, cache_creation_input_tokens=7, cache_read_input_tokens=4000)
+    second = UsageStats(input_tokens=20, output_tokens=5, cache_read_input_tokens=10)
+    observed = _events(
+        _assistant_message("msg_partial", PARTIAL_USAGE),
+        _assistant_message("msg_partial", later),
+        _assistant_message("msg_partial", PARTIAL_USAGE),
+        _assistant_message("msg_other", second),
+        _assistant_message("msg_other", second),
+    )
+    if terminal:
+        # Terminal totals represent the entire same invocation, not a third call.
+        observed += _stream("done", SUCCESS_USAGE)
+    else:
+        observed += _stream("done")
+    cli = fake_cli([(0, observed, b"")])
+    _, stats = await _proposer().invoke_agent("test", str(tmp_path))
+    assert cli.await_count == 1
+    assert stats == (SUCCESS_USAGE if terminal else UsageStats(
+        input_tokens=5020, output_tokens=29, cache_creation_input_tokens=7, cache_read_input_tokens=4010,
+    ))
+
+
+@pytest.mark.asyncio
+async def test_partial_assistant_usage_reaches_optimizer_budget(fake_cli, tmp_path):
+    cwd = tmp_path / "fake-agent"
+    cwd.mkdir()
+    cli = fake_cli([
+        (1, _partial_stream(), b"429 rate limit"),
+        (0, _stream("done", UsageStats(input_tokens=17, output_tokens=3)), b""),
+    ])
+    real_proposer = _proposer()
+
+    async def propose(parent_id, new_id):
+        _, stats = await real_proposer.invoke_agent("test", str(cwd))
+        return ProposalResult(success=False, stats=stats)
+
+    store = LocalCandidateStore(str(tmp_path / "candidates"))
+    data = [DataInst(id="q", query="question", golden_answer="answer")]
+    proposer = SimpleNamespace(name="fake proposer", propose=AsyncMock(side_effect=propose))
+    opt = Optimizer(
+        system=SimpleNamespace(name="fake system"), proposer=proposer,
+        evaluator=SimpleNamespace(name="fake evaluator"),
+        evolution_algorithm=ParetoFrontierEvolutionAlgorithm(store), candidate_store=store,
+        train_dataset=data, val_dataset=data, budget=Budget(max_tokens=5000, max_iterations=3),
+    )
+    opt._run_and_evaluate = AsyncMock(return_value=RolloutEvalResult(
+        results=[SystemResult(trajectory=Trajectory(), output=RolloutResult(content="answer"))],
+        evals=[EvaluationResult(data_id="q", metric_name="correctness", score=0.4, reason="test")],
+    ))
+    await opt.optimize()
+
+    proposer.propose.assert_awaited_once()
+    assert cli.await_count == 2
+    assert opt.statistics.current_iteration == 1
+    assert opt.statistics.proposer_usage == UsageStats(
+        input_tokens=5017, output_tokens=26, cache_creation_input_tokens=7, cache_read_input_tokens=4000,
+    )
 
 
 @pytest.mark.asyncio

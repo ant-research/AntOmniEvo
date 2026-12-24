@@ -12,7 +12,7 @@ pip install -e ./visualizer && cd visualizer && npm install   # optional: visual
 npm install -g @mariozechner/pi-coding-agent   # optional: `pi` CLI, needed only if you use PiCodingAgentProposer
 ```
 
-If your `System` / `Evaluator` shells out to your own runtime / scoring harness, install those separately; AntOmniEvo does not manage them. The two built-in proposers likewise drive external CLIs — `PiCodingAgentProposer` needs the `pi` command (install above), `ClaudeCodeProposer` requires Claude Code 2.1.295 or newer for fail-closed safety hooks. It rejects known configurations that disable the guard rather than overriding the user’s hook preferences. Operators must ensure their organization’s managed policy permits the hook.
+If your `System` / `Evaluator` shells out to your own runtime / scoring harness, install those separately; AntOmniEvo does not manage them. The two built-in proposers likewise drive external CLIs — `PiCodingAgentProposer` needs the `pi` command (install above), `ClaudeCodeProposer` requires Claude Code 2.1.295 or newer for fail-closed safety hooks. It rejects known settings that disable the guard or restrict hooks to plugins (including managed `strictPluginOnlyCustomization`), rather than overriding the user’s preferences. This is a conservative preflight, not proof of hook registration under all managed policies; operators must ensure their policy permits the guard.
 
 ## Writing your own optimizer entry point
 

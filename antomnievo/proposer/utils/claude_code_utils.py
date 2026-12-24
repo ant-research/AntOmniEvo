@@ -147,6 +147,20 @@ def _verify_settings_allow_hook(cwd: str, env: dict[str, str]) -> None:
                         f"Claude {key} conflicts with the required safety hook in {path.name}; "
                         "use a configuration that permits this hook."
                     )
+            # Managed plugin-only policy can suppress settings-defined hooks.
+            # A non-boolean/non-array value (apart from null, which removes
+            # the setting) is treated as true by supported Claude versions. Reject known and malformed conflicts without
+            # attempting to change administrator policy.
+            # https://code.claude.com/docs/en/managed-settings
+            if "strictPluginOnlyCustomization" in settings:
+                restriction = settings["strictPluginOnlyCustomization"]
+                if restriction is not False and restriction is not None and (
+                    not isinstance(restriction, list) or "hooks" in restriction
+                ):
+                    raise ClaudeHookConfigurationError(
+                        f"Claude strictPluginOnlyCustomization conflicts with the required safety hook "
+                        f"in {path.name}; use a configuration that permits this hook."
+                    )
     except OSError as exc:
         raise ClaudeHookConfigurationError("Cannot verify Claude managed hook settings.") from exc
 

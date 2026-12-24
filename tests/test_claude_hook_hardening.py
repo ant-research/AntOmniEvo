@@ -54,6 +54,41 @@ def test_detect_conflicts(settings, scope):
         claude._verify_settings_allow_hook(str(cwd), env)
 
 
+@pytest.mark.parametrize("scope", ["managed", "drop_in"])
+@pytest.mark.parametrize("value", [True, ["hooks"], ["agents", "hooks"], "hooks", 1, {}])
+def test_plugin_only_hook_restriction_is_conflict(settings, scope, value):
+    cwd, env, _, managed = settings
+    path = (
+        managed / "managed-settings.json"
+        if scope == "managed"
+        else managed / "managed-settings.d/20-plugins.json"
+    )
+    policy = {"strictPluginOnlyCustomization": value}
+    write_json(path, policy)
+    with pytest.raises(claude.ClaudeHookConfigurationError, match="strictPluginOnlyCustomization"):
+        claude._verify_settings_allow_hook(str(cwd), env)
+    assert json.loads(path.read_text()) == policy
+
+
+@pytest.mark.parametrize("value", [False, None, [], ["agents"], ["skills", "agents", "mcp"]])
+def test_plugin_only_policy_without_hook_restriction_is_compatible(settings, value):
+    cwd, env, _, managed = settings
+    write_json(managed / "managed-settings.json", {"strictPluginOnlyCustomization": value})
+    claude._verify_settings_allow_hook(str(cwd), env)
+
+
+@pytest.mark.asyncio
+async def test_plugin_only_hook_restriction_prevents_launch(settings, monkeypatch):
+    cwd, _, config_dir, managed = settings
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
+    write_json(managed / "managed-settings.json", {"strictPluginOnlyCustomization": ["hooks"]})
+    launch = AsyncMock()
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
+    with pytest.raises(claude.ClaudeHookConfigurationError, match="strictPluginOnlyCustomization"):
+        await claude.invoke_claude_code("p", str(cwd), claude.ClaudeCodeConfig())
+    launch.assert_not_called()
+
+
 def test_default_user_settings_and_preference_not_overridden(settings):
     cwd, env, _, _ = settings
     env.pop("CLAUDE_CONFIG_DIR")
