@@ -146,6 +146,23 @@ def test_streamed_parse_matches_string(monkeypatch, tmp_path):
     ]
 
 
+def test_streamed_parse_tolerates_invalid_utf8(monkeypatch, tmp_path):
+    # Tool output can carry stray bytes; decoding must not fail the run.
+    raw = (
+        b'{"type":"assistant","message":{"content":[{"type":"text","text":"\xe4\xb8\xad\xff\xfe"}]}}\n'
+        b'{"type":"result","subtype":"success","result":"done","usage":{"input_tokens":7}}'
+    )
+    stub_agent(monkeypatch, raw)
+
+    actual, stats = invoke(tmp_path, parse_fn=parse_stream_json)
+    expected, expected_stats = parse_stream_json(raw.decode(errors="replace"))
+    assert stats == expected_stats
+    assert actual.errors == expected.errors
+    assert [(s.input, s.output) for s in actual.root_span_list] == [
+        (s.input, s.output) for s in expected.root_span_list
+    ]
+
+
 def test_parser_failure_closes_files(monkeypatch, tmp_path):
     stub_agent(monkeypatch, b"line\n")
 
