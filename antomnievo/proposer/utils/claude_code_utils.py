@@ -59,7 +59,9 @@ def _lines(stream: BinaryIO, remaining: int) -> Iterator[str]:
     # Bound reads even if a descendant inherited the descriptor and is still writing.
     while remaining and (line := stream.readline(remaining)):
         remaining -= len(line)
-        yield line.decode()
+        # The pipe path decoded the whole stream with errors="replace"; keep
+        # tolerating stray non-UTF-8 bytes instead of failing the run.
+        yield line.decode(errors="replace")
 
 
 @overload
