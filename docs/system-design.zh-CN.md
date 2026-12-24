@@ -156,7 +156,7 @@ sequenceDiagram
 - **Phase 2 变异**(`_mutate`):起一个 coding agent(cwd = child `artifact_dir`),读多份 analysis、去重 / 消解矛盾、原地改文件,前后各对全部文件的路径、mtime、大小做一次快照(新增、修改、删除都算改动);跑完先落盘 Phase-2 trajectory 再判错(`trajectory.errors` 非空 → 失败;无文件改动 → 失败),然后**必须**跑 `append-changelog` 把 diff 追加到 `{new_data_dir}/changelog.jsonl`。
 - **`RunAnalysis`**:`data_id` + `trajectory_analysis: list[str]` + `actions: list[ArtifactAction]` + `data_quality_issues: list[str]`(与上面互斥)。`ArtifactAction` = `file`(相对 artifact 根的具体路径)+ `operation`(add/delete/modify)+ `artifact_issue`(诊断)+ `change`(modify 用 BEFORE/AFTER)+ `resolves[]`(回指 `trajectory_analysis` 下标,必须非空且在范围内)。
 - **反思流程**(`reflect`):Phase 1 改用 `REFLECTION_ANALYSIS_PROMPT_TEMPLATE`,把整条链上下文(chain_id_path、逐题分数表带 Δ 列、归属化 changelog、每个链节对该 data_id 已有 analysis、链节 run 文件)**预加载进 prompt**,强制五法诊断 + A–I 诊断表,偏好 REMOVE/REPLACE、要求点名责任链节、找「丢失的赢点」。Phase 2 机制完全不变,链路学习只体现在 analysis JSON 一层。
-- **两个内置后端**只差用哪个 CLI:`ClaudeCodeProposer`(`claude --print --output-format stream-json --dangerously-skip-permissions …`)走 prompt 声明访问控制;`PiCodingAgentProposer`(`pi --mode json -e block-val-system-run.ts -e enforce-changelog-cli.ts …`)用 extension 硬拦「读 val」+「绕过 changelog CLI」。Pi 路线更受控。
+- **两个内置后端** 共用阶段编排。Pi 使用 extension；Claude 使用失败时阻止工具调用的 PreToolUse hook（Claude Code ≥2.1.295）。Claude 每次尝试使用独立的可写候选副本（不复制验证集记录），只发布成功尝试的对应分析结果或产物及 changelog 修改。这不是操作系统沙箱，任意 shell 访问仍需文件系统/容器隔离。所有尝试中 CLI 已报告的 token 用量会累计，未报告的用量不作估算。
 
 ## 6. 进化算法
 

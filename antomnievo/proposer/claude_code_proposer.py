@@ -1,16 +1,29 @@
+import os
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+
+from antomnievo.common.utils.errors import AgentClassifiedError
 from antomnievo.common.utils.trajectory_parser import parse_stream_json
 from antomnievo.interface.candidate_store import CandidateStore
 from antomnievo.interface.evaluator import Evaluator
 from antomnievo.interface.system import System
+from antomnievo.model.candidate_data import CandidateMeta
 from antomnievo.model.candidate_data_schema import CANDIDATE_DATA_SCHEMA
 from antomnievo.model.trajectory import Trajectory
 from antomnievo.model.tunable_artifact_schema import TunableArtifactSchema
 from antomnievo.model.usage_stats import UsageStats
 from antomnievo.proposer.base_proposer import BaseProposer
+from antomnievo.proposer.utils.claude_attempt_workspace import (
+    ClaudeAttemptWorkspace,
+    file_state,
+    live_tree_state,
+)
 from antomnievo.proposer.utils.claude_code_utils import (
     ClaudeCodeConfig,
     invoke_claude_code,
 )
+from antomnievo.proposer.utils.trajectory_utils import find_degenerate_ending
 
 
 class ClaudeCodeProposer(BaseProposer):
@@ -117,8 +130,124 @@ class ClaudeCodeProposer(BaseProposer):
         )
 
     async def invoke_agent(self, prompt: str, cwd: str) -> tuple[Trajectory, UsageStats]:
-        """Invoke Claude Code with the shared proposer retry and trajectory checks."""
+        """Low-level invocation; never retry a dirty unscoped working directory.
+
+        The optimization entry points supply a phase scope instead and fully
+        isolate their expected writable outputs.
+        """
+        async def invoke_once():
+            before = live_tree_state(Path(cwd))
+
+            def changed():
+                try:
+                    return live_tree_state(Path(cwd)) != before
+                except (OSError, ValueError):
+                    return True
+
+            try:
+                trajectory, stats = await invoke_claude_code(prompt, cwd, self._config, parse_fn=parse_stream_json)
+            except Exception as exc:
+                if changed():
+                    raise AgentClassifiedError(
+                        "Claude Code failed after editing its working directory; not retrying unscoped writes",
+                        "unknown", trajectory=getattr(exc, "trajectory", None),
+                        usage_stats=getattr(exc, "usage_stats", None),
+                    ) from exc
+                raise
+            if (trajectory.errors or find_degenerate_ending(trajectory)) and changed():
+                raise AgentClassifiedError(
+                    "Claude Code failed after editing its working directory; not retrying unscoped writes",
+                    "unknown", trajectory=trajectory, usage_stats=stats,
+                )
+            return trajectory, stats
+
+        return await self._invoke_agent_with_retry("Claude Code", invoke_once)
+
+    async def _invoke_analysis_agent(
+        self, prompt: str, parent_meta: CandidateMeta, result_path: str,
+    ) -> tuple[Trajectory, UsageStats]:
         return await self._invoke_agent_with_retry(
-            "Claude Code",
-            lambda: invoke_claude_code(prompt, cwd, self._config, parse_fn=parse_stream_json),
+            "Claude Code", lambda: self._staged_attempt(prompt, parent_meta, result_path)
         )
+
+    async def _invoke_mutation_agent(
+        self, prompt: str, new_meta: CandidateMeta,
+    ) -> tuple[Trajectory, UsageStats]:
+        return await self._invoke_agent_with_retry(
+            "Claude Code", lambda: self._staged_attempt(prompt, new_meta)
+        )
+
+    async def _staged_attempt(
+        self, prompt: str, meta: CandidateMeta, result_path: str | None = None,
+    ) -> tuple[Trajectory, UsageStats]:
+        # Keep the staging root on the publication filesystem. Each attempt
+        # starts from the unchanged real candidate. Concurrent analysis calls
+        # publish only their own data_id's result, never the copied data tree.
+        root = Path(meta.data_dir if result_path is not None else meta.artifact_dir).absolute().parent
+        with tempfile.TemporaryDirectory(prefix=".claude-attempt-", dir=root, ignore_cleanup_errors=True) as temp:
+            try:
+                attempt = ClaudeAttemptWorkspace(meta.artifact_dir, meta.data_dir, temp)
+                cwd = attempt.staged_data if result_path is not None else attempt.staged_artifact
+                before = file_state(attempt.analysis_output(result_path)) if result_path is not None else None
+                changelog = self.candidate_store.changelog_path(meta.candidate_id)
+                # A staged cwd must not accidentally change which configured
+                # user settings (or a path-qualified executable) are used.
+                original_cwd = Path(meta.data_dir if result_path is not None else meta.artifact_dir)
+                config = self._config
+                config_dir = config.config_dir or os.environ.get("CLAUDE_CONFIG_DIR")
+                if config_dir and not Path(config_dir).is_absolute():
+                    config = replace(config, config_dir=str((original_cwd / config_dir).absolute()))
+                executable = config.claude_code_path
+                if not Path(executable).is_absolute() and any(sep and sep in executable for sep in (os.sep, os.altsep)):
+                    config = replace(config, claude_code_path=str((original_cwd / executable).absolute()))
+
+                def live_state():
+                    return (
+                        live_tree_state(Path(meta.artifact_dir)),
+                        file_state(Path(changelog)),
+                        file_state(Path(result_path)) if result_path is not None else None,
+                    )
+
+                live_before = live_state()
+
+                def live_changed():
+                    try:
+                        return live_state() != live_before
+                    except (OSError, ValueError):
+                        # Removed/redirected outputs cannot be trusted either.
+                        return True
+            except (OSError, ValueError) as exc:
+                raise AgentClassifiedError(f"Could not stage Claude Code attempt: {exc}", "unknown") from exc
+
+            try:
+                trajectory, stats = await invoke_claude_code(
+                    attempt.prompt(prompt), str(cwd), config, parse_fn=parse_stream_json
+                )
+            except Exception as exc:
+                if live_changed():
+                    raise AgentClassifiedError(
+                        "Claude Code modified live candidate outputs outside its staged attempt; not retrying",
+                        "unknown", trajectory=getattr(exc, "trajectory", None),
+                        usage_stats=getattr(exc, "usage_stats", None),
+                    ) from exc
+                raise
+            if live_changed():
+                raise AgentClassifiedError(
+                    "Claude Code modified live candidate outputs outside its staged attempt; not publishing",
+                    "unknown", trajectory=trajectory, usage_stats=stats,
+                )
+            # Match the shared retry helper's health check. No result from a
+            # transient, fatal, degenerate, timed-out or cancelled invocation
+            # is published. The retry helper still sees the original result.
+            if not trajectory.errors and not find_degenerate_ending(trajectory):
+                try:
+                    if result_path is not None:
+                        attempt.publish_analysis(result_path, before)
+                    else:
+                        attempt.publish_mutation(changelog)
+                except (OSError, ValueError) as exc:
+                    raise AgentClassifiedError(
+                        f"Could not publish Claude Code attempt: {exc}", "unknown",
+                        trajectory=trajectory, usage_stats=stats,
+                    ) from exc
+            return trajectory, stats

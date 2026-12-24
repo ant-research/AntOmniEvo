@@ -21,6 +21,13 @@ from antomnievo.proposer.claude_code_proposer import ClaudeCodeProposer
 from antomnievo.store.candidate_store import LocalCandidateStore
 
 
+@pytest.fixture(autouse=True)
+def mock_hook_preflight(monkeypatch):
+    from antomnievo.proposer.utils import claude_code_utils
+
+    monkeypatch.setattr(claude_code_utils, "_verify_hook_preflight", AsyncMock())
+
+
 @pytest.mark.parametrize("fatal", [False, True])
 def test_reflection_analysis_retry_and_mutation(monkeypatch, tmp_path, fatal):
     store = LocalCandidateStore(str(tmp_path))
@@ -64,12 +71,14 @@ def test_reflection_analysis_retry_and_mutation(monkeypatch, tmp_path, fatal):
         n = len(calls)
         if n == 1:
             events = [{"type": "result", "subtype": "error_during_execution",
-                       "is_error": True, "result": "401 unauthorized" if fatal else "429 rate limit"}]
+                       "is_error": True, "errors": ["401 unauthorized" if fatal else "429 rate limit"]}]
         else:
             if n == 2:
-                store.update_analysis(failed.candidate_id, analysis)
+                path = Path(cwd, "proposer_run", "analysis", "result", "q1.json")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(analysis.model_dump_json(), encoding="utf-8")
             else:
-                Path(child.artifact_dir, "SKILL.md").write_text("new rule", encoding="utf-8")
+                Path(cwd, "SKILL.md").write_text("new rule", encoding="utf-8")
             events = [
                 {"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}},
                 {"type": "result", "subtype": "success", "result": "done",
@@ -85,7 +94,7 @@ def test_reflection_analysis_retry_and_mutation(monkeypatch, tmp_path, fatal):
     assert "Reflection context: iteration 1" in calls[0][0]
     assert root.candidate_id in calls[0][0] and failed.candidate_id in calls[0][0]
     assert "0.8000" in calls[0][0] and "0.4000" in calls[0][0]
-    assert calls[0][1] == failed.data_dir
+    assert Path(calls[0][1]).name == "data" and calls[0][1] != failed.data_dir
     analysis_path = Path(store.analysis_trajectory_dir(failed.candidate_id), f"{child.candidate_id}.json")
     mutation_path = Path(store.mutation_trajectory_dir(failed.candidate_id), f"{child.candidate_id}.json")
     assert analysis_path.is_file()
@@ -96,8 +105,8 @@ def test_reflection_analysis_retry_and_mutation(monkeypatch, tmp_path, fatal):
         sleep.assert_not_awaited()
     else:
         assert outcome.success, outcome.error_message
-        assert len(calls) == 3 and calls[0] == calls[1]
-        assert calls[2][1] == child.artifact_dir and "new rule" in calls[2][0]
+        assert len(calls) == 3 and calls[0][1] != calls[1][1]
+        assert Path(calls[2][1]).name == "artifact" and calls[2][1] != child.artifact_dir and "new rule" in calls[2][0]
         assert outcome.stats.input_tokens == 5 and outcome.stats.output_tokens == 2
         assert mutation_path.is_file()
         assert Path(child.artifact_dir, "SKILL.md").read_text() == "new rule"

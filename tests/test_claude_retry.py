@@ -17,6 +17,13 @@ from antomnievo.proposer.claude_code_proposer import ClaudeCodeProposer
 from antomnievo.proposer.utils.claude_code_utils import ClaudeCodeConfig
 
 
+@pytest.fixture(autouse=True)
+def mock_hook_preflight(monkeypatch):
+    from antomnievo.proposer.utils import claude_code_utils
+
+    monkeypatch.setattr(claude_code_utils, "_verify_hook_preflight", AsyncMock())
+
+
 def make_proposer():
     return ClaudeCodeProposer(
         tunable_artifact_schema=Mock(), candidate_store=Mock(),
@@ -75,7 +82,7 @@ def test_transient_then_success(monkeypatch, tmp_path, no_wait, message, exit_co
     cli = fake_cli(monkeypatch, [bad, (0, HEALTHY, b"")])
     traj, stats = asyncio.run(make_proposer().invoke_agent("p", str(tmp_path)))
     assert not traj.errors
-    assert (stats.input_tokens, stats.output_tokens) == (17, 3)
+    assert (stats.input_tokens, stats.output_tokens) == (116, 6)
     assert cli.await_count == 2
     assert no_wait.await_count == 1
 

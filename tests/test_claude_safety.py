@@ -2,7 +2,6 @@
 import asyncio
 import json
 import os
-import shlex
 import subprocess
 from unittest.mock import AsyncMock, Mock
 
@@ -15,10 +14,10 @@ pytestmark = pytest.mark.slow
 
 def hook(tool, **inputs):
     settings = json.loads(claude._hook_settings())
-    assert settings["disableAllHooks"] is False
-    command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert "disableAllHooks" not in settings
+    hook_config = settings["hooks"]["PreToolUse"][0]["hooks"][0]
     return subprocess.run(
-        shlex.split(command),
+        [hook_config["command"], *hook_config["args"]],
         input=json.dumps({
             "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inputs,
         }),
@@ -64,8 +63,8 @@ def test_allows(tool, inputs):
 
 
 def test_malformed_json_blocks():
-    command = json.loads(claude._hook_settings())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    result = subprocess.run(shlex.split(command), input="{", text=True, capture_output=True)
+    hook_config = json.loads(claude._hook_settings())["hooks"]["PreToolUse"][0]["hooks"][0]
+    result = subprocess.run([hook_config["command"], *hook_config["args"]], input="{", text=True, capture_output=True)
     assert result.returncode == 2
 
 
@@ -75,9 +74,9 @@ def test_cli_registers_and_executes_hook(monkeypatch, tmp_path):
         settings = json.loads(cmd[cmd.index("--settings") + 1])
         hooks = settings["hooks"]["PreToolUse"]
         assert "matcher" not in hooks[0]  # all tool types
-        command = hooks[0]["hooks"][0]["command"]
+        hook_config = hooks[0]["hooks"][0]
         denied = subprocess.run(
-            shlex.split(command),
+            [hook_config["command"], *hook_config["args"]],
             input=json.dumps({
                 "hook_event_name": "PreToolUse", "tool_name": "Read",
                 "tool_input": {"file_path": "val_system_run/example.json"},

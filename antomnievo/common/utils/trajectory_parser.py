@@ -12,10 +12,50 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
+from antomnievo.common.utils.errors import classify_claude_error_text
 from antomnievo.model.trajectory import Span, Trajectory
 from antomnievo.model.usage_stats import UsageStats
 
 logger = logging.getLogger(__name__)
+
+
+def _claude_result_errors(event: dict[str, Any]) -> list[tuple[str, str]]:
+    """Classify only terminal result diagnostics, never assistant/tool text or usage.
+
+    The success arm of SDKResultMessage may carry is_error/api_error_status;
+    the abort arm uses errors[]. Older CLI versions expose result text instead.
+    See https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage.
+    """
+    subtype = event.get("subtype")
+    subtype = subtype if isinstance(subtype, str) else ""
+    status = event.get("api_error_status")
+    # A valid HTTP status explicitly supplied by the SDK is authoritative.
+    has_status = type(status) is int and 400 <= status <= 599
+    details = event.get("errors")
+    details = [d.strip() for d in details if isinstance(d, str) and d.strip()] if isinstance(details, list) else []
+    if not (event.get("is_error") or subtype.startswith("error") or has_status or details):
+        return []
+    if not details:
+        result = event.get("result")
+        details = [result.strip()] if isinstance(result, str) and result.strip() else ["(no error text)"]
+    prefix = f"Claude Code session ended with {subtype or 'error'}"
+    if has_status:
+        prefix += f" (HTTP {status})"
+    classified = []
+    for detail in details:
+        if subtype in {"error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries"}:
+            classification = "unknown"
+        elif has_status:
+            if status in {401, 403}:
+                classification = "fatal"
+            elif status == 429 or 500 <= status <= 599:
+                classification = "retryable"
+            else:
+                classification = "unknown"
+        else:
+            classification = classify_claude_error_text(detail)
+        classified.append((f"{prefix}: {detail[:300]}", classification))
+    return classified
 
 
 def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, UsageStats]:
@@ -34,6 +74,7 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
     tool_result_map: dict[str, str] = {}
     stats = UsageStats()
     errors: list[str] = []
+    classifications: list[str] = []
 
     lines = raw_output.strip().splitlines() if isinstance(raw_output, str) else raw_output
     for line in lines:
@@ -45,6 +86,8 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
         except json.JSONDecodeError:
             continue
 
+        if not isinstance(event, dict):
+            continue
         event_type = event.get("type")
 
         if event_type == "assistant":
@@ -103,15 +146,9 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
                 stats.cache_creation_input_tokens = usage.get("cache_creation_input_tokens", 0)
                 stats.cache_read_input_tokens = usage.get("cache_read_input_tokens", 0)
 
-            # Claude Code marks an aborted session on the final result event:
-            # ``is_error: true`` plus a ``subtype`` such as ``error_max_turns``
-            # or ``error_during_execution``. Files edited before the abort are
-            # still on disk, so without this the caller would mistake a
-            # half-finished session for a successful one.
-            subtype = event.get("subtype") or ""
-            if event.get("is_error") or subtype.startswith("error"):
-                detail = str(result_text).strip() or "(no error text)"
-                errors.append(f"Claude Code session ended with {subtype or 'error'}: {detail[:300]}")
+            for diagnostic, classification in _claude_result_errors(event):
+                errors.append(diagnostic)
+                classifications.append(classification)
 
     # Attach any remaining tool results to matching tool spans
     for tc_id, result in tool_result_map.items():
@@ -121,7 +158,8 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
                     child.output = {"result": result}
                     break
 
-    return Trajectory(root_span_list=root_spans, errors=errors), stats
+    metadata = {"claude_error_classifications": classifications} if errors else {}
+    return Trajectory(root_span_list=root_spans, errors=errors, metadata=metadata), stats
 
 
 def _pi_lines(raw_output: "str | Iterable[str]") -> Iterable[str]:

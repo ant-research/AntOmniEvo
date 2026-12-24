@@ -18,7 +18,7 @@ import os
 import stat
 import tempfile
 import time
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -422,16 +422,16 @@ class TestMutationRejectsAbortedSession:
                 f.write("v1")
             child = store.create_child(root.candidate_id)
 
-            async def aborted_agent(prompt, cwd):
+            async def aborted_agent(prompt, cwd, config, *, parse_fn):
                 with open(os.path.join(cwd, "SKILL.md"), "w") as f:
                     f.write("half-finished edit")
                 raw = _claude_events({"type": "result", "subtype": "error_max_turns", "is_error": True, "result": ""})
                 return parse_stream_json(raw)
 
-            proposer.invoke_agent = aborted_agent
-            result = asyncio.run(proposer._run_mutation_pipeline(
-                root.candidate_id, child.candidate_id, prompt="p", phase_label="Propose",
-            ))
+            with patch.object(claude_code_proposer_mod, "invoke_claude_code", aborted_agent):
+                result = asyncio.run(proposer._run_mutation_pipeline(
+                    root.candidate_id, child.candidate_id, prompt="p", phase_label="Propose",
+                ))
             assert not result.success
             assert "Agent session failed" in result.error_message
             assert "error_max_turns" in result.error_message

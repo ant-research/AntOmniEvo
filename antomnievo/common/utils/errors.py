@@ -20,6 +20,9 @@ import re
 
 from tenacity import retry_if_exception
 
+from antomnievo.model.trajectory import Trajectory
+from antomnievo.model.usage_stats import UsageStats
+
 logger = logging.getLogger(__name__)
 
 MAX_RETRY_ATTEMPTS: int = 5
@@ -67,6 +70,19 @@ class AgentOutputBudgetExceededError(RuntimeError):
     """
 
 
+class AgentClassifiedError(RuntimeError):
+    """A failure with an authoritative classification, independent of its display text."""
+
+    def __init__(
+        self, message: str, classification: str, *,
+        trajectory: Trajectory | None = None, usage_stats: UsageStats | None = None,
+    ):
+        super().__init__(message)
+        self.classification = classification
+        self.trajectory = trajectory
+        self.usage_stats = usage_stats
+
+
 class AgentEmptyResponseError(RuntimeError):
     """An agent model returned repeated empty responses (transient gateway overload).
 
@@ -96,6 +112,28 @@ def classify_agent_error(text: str) -> str:
     return "unknown"
 
 
+
+# Claude result diagnostics and legacy stderr may still contain incidental
+# request IDs. Interpret only status-shaped numbers, not arbitrary substrings.
+_CLAUDE_STATUS = re.compile(
+    r"(?:^\s*|\b(?:http(?:/\d(?:\.\d)?)?|status(?:[_ ]code)?|error(?:[_ ]code)?)\s*[:=]?\s*)"
+    r"([45]\d{2})(?!\d)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def classify_claude_error_text(text: str) -> str:
+    statuses = {int(match) for match in _CLAUDE_STATUS.findall(text)}
+    # Reuse textual markers without permitting codes inside request IDs,
+    # token counts or unrelated numbers to dominate the classification.
+    textual = classify_agent_error(re.sub(r"\d+", " ", text))
+    if statuses & {401, 403} or textual == "fatal":
+        return "fatal"
+    if statuses:
+        return "retryable" if all(code == 429 or 500 <= code <= 599 for code in statuses) else "unknown"
+    return textual
+
+
 def is_retryable_agent_error(exc: BaseException) -> bool:
     """True for transient RuntimeErrors (429 / rate-limit / 5xx) and for
     ``AgentEmptyResponseError`` (repeated empty model responses — transient
@@ -104,6 +142,8 @@ def is_retryable_agent_error(exc: BaseException) -> bool:
     retrying unknowns masks bugs)."""
     if isinstance(exc, (AgentOutputBudgetExceededError, AgentTimeoutError)):
         return False
+    if isinstance(exc, AgentClassifiedError):
+        return exc.classification == "retryable"
     if isinstance(exc, AgentEmptyResponseError):
         return True
     return isinstance(exc, RuntimeError) and classify_agent_error(str(exc)) == "retryable"
