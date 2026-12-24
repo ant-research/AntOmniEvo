@@ -4,12 +4,12 @@
 pytest tests/
 ```
 
-Most tests are fast and hermetic. One test exercises the real process killer by
-spawning actual subprocesses; it carries the `slow` marker:
+Most tests are fast and hermetic. Tests that spawn real subprocesses use the
+`slow` marker, including the Claude Code output, timeout, and cancellation tests:
 
 ```bash
-pytest tests/ -m "not slow"   # skip the real-process test
-pytest tests/ -m slow         # only the real-process test
+pytest tests/ -m "not slow"   # skip the real-process tests
+pytest tests/ -m slow         # only the real-process tests
 pytest tests/                 # everything
 ```
 

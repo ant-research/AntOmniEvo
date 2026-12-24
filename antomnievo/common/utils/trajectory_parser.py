@@ -18,10 +18,10 @@ from antomnievo.model.usage_stats import UsageStats
 logger = logging.getLogger(__name__)
 
 
-def parse_stream_json(raw_output: str) -> tuple[Trajectory, UsageStats]:
+def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, UsageStats]:
     """Parse Claude Code stream-json output into a Trajectory and UsageStats.
 
-    Each line of raw_output is a JSON event. Supported event types:
+    Accept a complete string or an iterable of JSON lines. Supported event types:
     - "assistant": model turn with text and/or tool_use content blocks
     - "user": tool_result content blocks (matched by tool_use_id)
     - "result": final result text (attached to last model span) with usage stats
@@ -35,7 +35,8 @@ def parse_stream_json(raw_output: str) -> tuple[Trajectory, UsageStats]:
     stats = UsageStats()
     errors: list[str] = []
 
-    for line in raw_output.strip().splitlines():
+    lines = raw_output.strip().splitlines() if isinstance(raw_output, str) else raw_output
+    for line in lines:
         line = line.strip()
         if not line:
             continue

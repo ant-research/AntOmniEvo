@@ -144,8 +144,7 @@ class ClaudeCodeProposer(BaseProposer):
         #      appending to trajectory.errors, so it retries in-slot.
         # Remove the __init__ warning once this lands.
         async with self._sem:
-            raw_output = await invoke_claude_code(prompt, cwd, self._config)
-        trajectory, stats = parse_stream_json(raw_output)
+            trajectory, stats = await invoke_claude_code(prompt, cwd, self._config, parse_fn=parse_stream_json)
         # Under gateway overload the model can return empty assistant messages;
         # the CLI retries internally and exits 0, so the result event still
         # reads "success" and nothing lands in trajectory.errors. Detect that by

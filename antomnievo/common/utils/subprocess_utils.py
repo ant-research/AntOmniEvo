@@ -59,7 +59,7 @@ def kill_process_tree(process: asyncio.subprocess.Process) -> None:
 
 async def communicate_with_timeout(
     process: asyncio.subprocess.Process, timeout: float, label: str,
-) -> tuple[bytes, bytes]:
+) -> tuple[bytes | None, bytes | None]:
     """Bound ``process.communicate()``; kill and reap on timeout or cancellation.
 
     ``asyncio.wait_for`` alone only cancels the *await* — the subprocess keeps
@@ -94,10 +94,11 @@ async def communicate_with_timeout(
                 f"{label} pid {process.pid} did not exit within {_REAP_GRACE_SECONDS}s of SIGKILL")
         if cancelled:
             raise
-        stdtail = stdout.decode(errors="replace")[-4000:]
+        # Redirected streams return None instead of bytes after reaping.
+        stdtail = (stdout or b"").decode(errors="replace")[-4000:]
         if stdtail:
             logger.error(f"{label} partial stdout before kill:\n{stdtail}")
-        errtail = stderr.decode(errors="replace")[-1000:]
+        errtail = (stderr or b"").decode(errors="replace")[-1000:]
         if errtail:
             logger.error(f"{label} partial stderr before kill:\n{errtail}")
         raise AgentTimeoutError(

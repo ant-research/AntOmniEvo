@@ -9,11 +9,19 @@ import asyncio
 import logging
 import os
 import sys
+import tempfile
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from typing import BinaryIO, TypeVar, overload
 
+from antomnievo.common.utils.errors import AgentOutputBudgetExceededError, AgentTimeoutError
 from antomnievo.common.utils.subprocess_utils import communicate_with_timeout
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+_MAX_STDOUT_BYTES = 64 * 1024 * 1024
+
 
 @dataclass
 class ClaudeCodeConfig:
@@ -30,22 +38,61 @@ class ClaudeCodeConfig:
     config_dir: str | None = None
 
 
+def _tail(stream: BinaryIO, limit: int) -> str:
+    size = stream.seek(0, os.SEEK_END)
+    stream.seek(max(0, size - limit))
+    return stream.read(limit).decode(errors="replace")
+
+
+def _log_timeout_tail(stream: BinaryIO, name: str, chars: int) -> None:
+    # Match the pipe diagnostics while reading at most four bytes per UTF-8 character.
+    try:
+        tail = _tail(stream, 4 * chars)[-chars:]
+    except OSError as exc:
+        logger.warning("Could not read Claude Code %s after timeout: %s", name, exc)
+        return
+    if tail:
+        logger.error("Claude Code partial %s before kill:\n%s", name, tail)
+
+
+def _lines(stream: BinaryIO, remaining: int) -> Iterator[str]:
+    # Bound reads even if a descendant inherited the descriptor and is still writing.
+    while remaining and (line := stream.readline(remaining)):
+        remaining -= len(line)
+        yield line.decode()
+
+
+@overload
+async def invoke_claude_code(prompt: str, cwd: str, config: ClaudeCodeConfig, *, parse_fn: None = None) -> str: ...
+
+
+@overload
+async def invoke_claude_code(
+    prompt: str, cwd: str, config: ClaudeCodeConfig, *, parse_fn: Callable[[Iterable[str]], T]
+) -> T: ...
+
+
 async def invoke_claude_code(
     prompt: str,
     cwd: str,
     config: ClaudeCodeConfig,
-) -> str:
-    """Invoke Claude Code CLI as a subprocess and return raw stream-json output.
+    *,
+    parse_fn: Callable[[Iterable[str]], T] | None = None,
+) -> str | T:
+    """Run Claude Code with file-backed stdout and stderr.
 
     Args:
         prompt: The prompt to send to Claude Code via -p flag.
         cwd: Working directory for the subprocess.
         config: Claude Code configuration (path, model, env vars, etc.).
+        parse_fn: Optional synchronous consumer of the stream-json lines.
+            Consume them before returning, while the file is still open.
 
     Returns:
-        Raw stdout from Claude Code (stream-json NDJSON).
+        The parser result, or raw stdout when no parser is supplied.
 
     Raises:
+        AgentOutputBudgetExceededError: A successful run exceeded the stdout budget.
         RuntimeError: If Claude Code exits with a non-zero return code.
         AgentTimeoutError: If Claude Code exceeds ``config.timeout``; the
             process and its children are killed before raising.
@@ -94,22 +141,37 @@ async def invoke_claude_code(
     if config.config_dir:
         env["CLAUDE_CONFIG_DIR"] = config.config_dir
 
-    process = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=cwd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-    )
-    stdout, stderr = await communicate_with_timeout(process, config.timeout, "Claude Code")
-    if process.returncode != 0:
-        stderr_msg = stderr.decode() if stderr else "(no stderr output)"
-        stdout_msg = stdout.decode() if stdout else "(no stdout output)"
-        logger.error(f"Claude Code stdout: {stdout_msg}")
-        logger.error(f"Claude Code stderr: {stderr_msg}")
-        raise RuntimeError(
-            f"Claude Code exited with code {process.returncode}: "
-            f"stderr={stderr_msg}, stdout={stdout_msg}"
+    # Let the child write directly to private files. Their lifetime includes
+    # process cleanup and parsing, even when either raises or is cancelled.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=cwd,
+            stdout=stdout.fileno(),
+            stderr=stderr.fileno(),
+            env=env,
         )
+        try:
+            await communicate_with_timeout(process, config.timeout, "Claude Code")
+        except AgentTimeoutError:
+            # communicate() cannot collect redirected streams after killing the child.
+            _log_timeout_tail(stdout, "stdout", 4000)
+            _log_timeout_tail(stderr, "stderr", 1000)
+            raise
+        if process.returncode != 0:
+            stderr_msg = _tail(stderr, 4 * 1024) or "(no stderr output)"
+            stdout_msg = _tail(stdout, 16 * 1024) or "(no stdout output)"
+            logger.error("Claude Code stdout: %s", stdout_msg)
+            logger.error("Claude Code stderr: %s", stderr_msg)
+            raise RuntimeError(
+                f"Claude Code exited with code {process.returncode}: stderr={stderr_msg}, stdout={stdout_msg}"
+            )
 
-    return stdout.decode()
+        size = os.fstat(stdout.fileno()).st_size
+        if size > _MAX_STDOUT_BYTES:
+            # The retry classifier matches substrings like "429" even in byte counts.
+            raise AgentOutputBudgetExceededError("Claude Code stdout exceeded the output budget")
+        stdout.seek(0)
+        if parse_fn is not None:
+            return parse_fn(_lines(stdout, size))
+        return stdout.read(size).decode()
