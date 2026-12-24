@@ -1,0 +1,27 @@
+antomnievo/evaluator/terminalbench/terminalbench_evaluator.py
+  s_cfd9eb98fdeccc::t_a9612906e171f3 223-224
+antomnievo/evaluator/text2sql/dp_text2sql_evaluator.py
+  s_cfd9eb98fdeccc::t_84ef400585b0fd 202-203
+antomnievo/optimizer/text2sql/dp_text2sql_optimizer.py
+  s_cfd9eb98fdeccc::t_3f32eb6f973ffd 131-132
+antomnievo/proposer/scripts/validate_changelog.py
+  s_cfd9eb98fdeccc::t_adbd506880a8f0 129
+antomnievo/store/candidate_store.py
+  s_cfd9eb98fdeccc::t_12118507e18637 399-400,413-414
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "4d27611f5dd381548b003c986137b035930c979e",
+  "prompts": {},
+  "sessions": {
+    "s_cfd9eb98fdeccc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a1536f9a-6601-4db1-9890-3f05012b33bb",
+        "model": "glink/GLM-5.4-SPOT:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  }
+}
