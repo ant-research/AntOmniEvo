@@ -418,8 +418,6 @@ class TerminalBenchSystem(System):
         if env:
             sub_env.update(env)
 
-        logger.info(f"Running tbtest generate: {' '.join(cmd)}")
-
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(
             None,

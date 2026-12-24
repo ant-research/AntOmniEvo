@@ -128,8 +128,6 @@ class Text2SQLEvaluator(Evaluator):
         ]
         cmd.extend(self.extra_args)
 
-        logger.info(f"Running text2sql evaluate: {' '.join(cmd)}")
-
         loop = asyncio.get_running_loop()
         proc = await loop.run_in_executor(
             None,
