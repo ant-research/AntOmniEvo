@@ -169,8 +169,6 @@ class AdConfigEvaluator(Evaluator):
             cmd.extend(["--accuracy-threshold", str(self.accuracy_threshold)])
         cmd.extend(self.extra_args)
 
-        logger.info("Running ad-config evaluate: %s", " ".join(cmd))
-
         loop = asyncio.get_running_loop()
         proc: subprocess.CompletedProcess | None = None
         try:

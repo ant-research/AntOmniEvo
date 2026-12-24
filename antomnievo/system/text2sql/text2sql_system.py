@@ -190,8 +190,6 @@ class Text2SQLSystem(System):
 
         cmd.extend(self.extra_args)
 
-        logger.info(f"Running text2sql generate: {' '.join(cmd)}")
-
         slots = min(self.generate_concurrency, len(data_list), self.MAX_TOTAL_CONCURRENCY)
         pool = await self._get_pool()
         loop = asyncio.get_running_loop()

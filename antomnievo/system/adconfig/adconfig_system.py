@@ -169,8 +169,6 @@ class AdConfigSystem(System):
             cmd.append("--no-install-deps")
         cmd.extend(self.extra_args)
 
-        logger.info("Running ad-config generate: %s", " ".join(cmd))
-
         loop = asyncio.get_running_loop()
         # 超时按并发批次折算(generate 内部 semaphore 并发跑 case),不按 case 数线性放大。
         n = len(data_list)
