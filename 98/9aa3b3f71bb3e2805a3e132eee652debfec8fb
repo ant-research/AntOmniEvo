@@ -1,0 +1,24 @@
+tests/test_claude_output_spill.py
+  s_cfd9eb98fdeccc::t_b4242878edcce6 149-165
+antomnievo/proposer/utils/claude_code_utils.py
+  s_cfd9eb98fdeccc::t_dd2621c9635c5c 62-64
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.2",
+  "base_commit_sha": "989aa3b3f71bb3e2805a3e132eee652debfec8fb",
+  "prompts": {},
+  "sessions": {
+    "s_cfd9eb98fdeccc": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a1536f9a-6601-4db1-9890-3f05012b33bb",
+        "model": "glink/GLM-5.4-SPOT:glink_domestic"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_b4242878edcce6": 74
+  }
+}
