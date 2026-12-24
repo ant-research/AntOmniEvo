@@ -128,7 +128,8 @@ class DPText2SQLOptimizer(Optimizer):
             os.makedirs(output_dir)
 
             for data_inst in data_list:
-                assert isinstance(data_inst, Text2SQLDataInst)
+                if not isinstance(data_inst, Text2SQLDataInst):
+                    raise TypeError(f"Expected Text2SQLDataInst, got {type(data_inst).__name__}")
                 dst = os.path.join(dataset_dir, data_inst.id)
                 shutil.copytree(data_inst.task_dir, dst)
                 _inject_artifact_into_task_dir(dst, meta.artifact_dir)

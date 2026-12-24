@@ -199,7 +199,8 @@ class DPText2SQLEvaluator(Evaluator):
 
         results: list[EvaluationResult] = []
         for data_inst in data_list:
-            assert isinstance(data_inst, Text2SQLDataInst)
+            if not isinstance(data_inst, Text2SQLDataInst):
+                raise TypeError(f"Expected Text2SQLDataInst, got {type(data_inst).__name__}")
             avg_score, reason = _compute_avg_reward(scan_dir, data_inst.id)
             results.append(EvaluationResult(
                 data_id=data_inst.id,

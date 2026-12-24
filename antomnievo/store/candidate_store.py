@@ -396,8 +396,8 @@ class LocalCandidateStore(CandidateStore):
                         f.write(entry.model_dump_json(indent=2))
                     logger.info(f"Repaired analysis result {fpath} via brace-tracking extraction")
                     return entry
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.debug(f"Brace-tracking repair failed for {fpath}: {e}")
         # Strategy 2: try markdown code fence extraction
         import re
 
@@ -410,8 +410,8 @@ class LocalCandidateStore(CandidateStore):
                     f.write(entry.model_dump_json(indent=2))
                 logger.info(f"Repaired analysis result {fpath} via markdown fence extraction")
                 return entry
-            except Exception:
-                pass
+            except Exception as e:
+                logger.debug(f"Markdown fence repair failed for {fpath}: {e}")
         logger.warning(f"Failed to repair analysis result {fpath}")
         return None
 

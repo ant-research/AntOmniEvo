@@ -220,7 +220,8 @@ class TerminalBenchEvaluator(Evaluator):
 
         results: list[EvaluationResult] = []
         for data_inst in data_list:
-            assert isinstance(data_inst, TerminalBenchDataInst)
+            if not isinstance(data_inst, TerminalBenchDataInst):
+                raise TypeError(f"Expected TerminalBenchDataInst, got {type(data_inst).__name__}")
             score, reason = _compute_pass_at_1(job_dir, data_inst.id)
             results.append(EvaluationResult(
                 data_id=data_inst.id,

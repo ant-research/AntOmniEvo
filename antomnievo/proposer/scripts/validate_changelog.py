@@ -126,7 +126,7 @@ def main() -> None:
                 for line in f:
                     if line.strip():
                         line_count += 1
-        except Exception:
+        except OSError:
             pass
         print(f"OK  {args.file} ({line_count} entries)")
         sys.exit(0)
