@@ -75,6 +75,35 @@ def test_nonzero_exit_bounds_both_diagnostics(monkeypatch, tmp_path, caplog):
         assert err[-4096:].decode() in text and err[-4097:].decode() not in text
 
 
+def test_timeout_logs_only_the_last_events(monkeypatch, tmp_path, caplog):
+    out = "早期输出" + "界" * 3999 + "!"
+    err = b"early error" + b"e" * 999 + b"!"
+    stub_agent(monkeypatch, out.encode(), err)
+    timeout = AgentTimeoutError("timed out")
+    monkeypatch.setattr(claude, "communicate_with_timeout", AsyncMock(side_effect=timeout))
+
+    with pytest.raises(AgentTimeoutError) as exc:
+        invoke(tmp_path)
+
+    assert exc.value is timeout
+    assert caplog.messages == [
+        f"Claude Code partial stdout before kill:\n{out[-4000:]}",
+        f"Claude Code partial stderr before kill:\n{err[-1000:].decode()}",
+    ]
+
+
+def test_timeout_survives_failed_tail_read(monkeypatch, tmp_path, caplog):
+    stub_agent(monkeypatch, errors=b"last diagnostic")
+    timeout = AgentTimeoutError("timed out")
+    monkeypatch.setattr(claude, "communicate_with_timeout", AsyncMock(side_effect=timeout))
+    monkeypatch.setattr(claude, "_tail", Mock(side_effect=[OSError("read failed"), "last diagnostic"]))
+    with pytest.raises(AgentTimeoutError) as exc:
+        invoke(tmp_path)
+
+    assert exc.value is timeout
+    assert "last diagnostic" in caplog.text
+
+
 def test_empty_streams(monkeypatch, tmp_path):
     stub_agent(monkeypatch)
     assert invoke(tmp_path, parse_fn=list) == []

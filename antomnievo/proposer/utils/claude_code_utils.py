@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import BinaryIO, TypeVar, overload
 
-from antomnievo.common.utils.errors import AgentOutputBudgetExceededError
+from antomnievo.common.utils.errors import AgentOutputBudgetExceededError, AgentTimeoutError
 from antomnievo.common.utils.subprocess_utils import communicate_with_timeout
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,17 @@ def _tail(stream: BinaryIO, limit: int) -> str:
     size = stream.seek(0, os.SEEK_END)
     stream.seek(max(0, size - limit))
     return stream.read(limit).decode(errors="replace")
+
+
+def _log_timeout_tail(stream: BinaryIO, name: str, chars: int) -> None:
+    # Match the pipe diagnostics while reading at most four bytes per UTF-8 character.
+    try:
+        tail = _tail(stream, 4 * chars)[-chars:]
+    except OSError as exc:
+        logger.warning("Could not read Claude Code %s after timeout: %s", name, exc)
+        return
+    if tail:
+        logger.error("Claude Code partial %s before kill:\n%s", name, tail)
 
 
 def _lines(stream: BinaryIO, remaining: int) -> Iterator[str]:
@@ -140,7 +151,13 @@ async def invoke_claude_code(
             stderr=stderr.fileno(),
             env=env,
         )
-        await communicate_with_timeout(process, config.timeout, "Claude Code")
+        try:
+            await communicate_with_timeout(process, config.timeout, "Claude Code")
+        except AgentTimeoutError:
+            # communicate() cannot collect redirected streams after killing the child.
+            _log_timeout_tail(stdout, "stdout", 4000)
+            _log_timeout_tail(stderr, "stderr", 1000)
+            raise
         if process.returncode != 0:
             stderr_msg = _tail(stderr, 4 * 1024) or "(no stderr output)"
             stdout_msg = _tail(stdout, 16 * 1024) or "(no stdout output)"
