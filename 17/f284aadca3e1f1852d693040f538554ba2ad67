@@ -1,0 +1,27 @@
+tests/test_pi_output_spill.py
+  s_d0b6e79f661095::t_89d164e62f0c78 484
+  s_d0b6e79f661095::t_aa449dc117f6aa 416-483,485-500
+antomnievo/proposer/utils/pi_coding_agent_utils.py
+  s_d0b6e79f661095::t_6166cc4d36a549 41-43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "17f284aadca3e1f1852d693040f538554ba2ad67",
+  "prompts": {},
+  "sessions": {
+    "s_d0b6e79f661095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d4a7fe86-d655-4930-9a35-8715dd9915be",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_6166cc4d36a549": 34,
+    "t_89d164e62f0c78": 34,
+    "t_aa449dc117f6aa": 34
+  }
+}

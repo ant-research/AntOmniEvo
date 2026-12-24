@@ -1,0 +1,25 @@
+pyproject.toml
+  s_15ff20a5369d9a::t_860da435d7d229 8
+visualizer/pyproject.toml
+  s_15ff20a5369d9a::t_14c679f8a01581 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.1",
+  "base_commit_sha": "ce42244e72f91de1692c5e3113af293670c6d684",
+  "prompts": {},
+  "sessions": {
+    "s_15ff20a5369d9a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ba783d2b-172f-46a1-a281-ad5ef4d1da03",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_14c679f8a01581": 5,
+    "t_860da435d7d229": 5
+  }
+}

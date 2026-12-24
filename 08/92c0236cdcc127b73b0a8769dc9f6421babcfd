@@ -1,0 +1,29 @@
+tests/test_agent_lifecycle.py
+  s_d0b6e79f661095::t_17ebb54ab787a8 218-221,223-224,258-266,284-288
+  s_d0b6e79f661095::t_d8a3c7bbdc1ad8 225
+  s_d0b6e79f661095::t_9a84101fe1d353 242-247
+tests/test_proposer.py
+  s_d0b6e79f661095::t_00e7f1ecaf6a4b 287-293
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "0892c0236cdcc127b73b0a8769dc9f6421babcfd",
+  "prompts": {},
+  "sessions": {
+    "s_d0b6e79f661095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d4a7fe86-d655-4930-9a35-8715dd9915be",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_00e7f1ecaf6a4b": 36,
+    "t_17ebb54ab787a8": 36,
+    "t_9a84101fe1d353": 36,
+    "t_d8a3c7bbdc1ad8": 36
+  }
+}

@@ -1,0 +1,24 @@
+tests/test_pi_output_spill.py
+  s_d0b6e79f661095::t_d69095223799c1 190-212,218-219,223-250
+  s_d0b6e79f661095::t_296b6c13c60887 213-217,220-222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "006e08155768943fda30577bd886de3e658e18cc",
+  "prompts": {},
+  "sessions": {
+    "s_d0b6e79f661095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d4a7fe86-d655-4930-9a35-8715dd9915be",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_296b6c13c60887": 32,
+    "t_d69095223799c1": 32
+  }
+}

@@ -1,0 +1,33 @@
+tests/test_pi_retry.py
+  s_d0b6e79f661095::t_224aadb388104f 18
+  s_d0b6e79f661095::t_52c04ec345af31 307
+  s_d0b6e79f661095::t_957b89ae69008a 317-318
+  s_d0b6e79f661095::t_4a6f68a21e5939 331-334
+  s_d0b6e79f661095::t_b7de7c870317a8 312-316
+antomnievo/common/utils/errors.py
+  s_d0b6e79f661095::t_1267c7acf64da8 35-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "6581dfdce1a90a187e7093c281f67e42b52105fa",
+  "prompts": {},
+  "sessions": {
+    "s_d0b6e79f661095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d4a7fe86-d655-4930-9a35-8715dd9915be",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1267c7acf64da8": 23,
+    "t_224aadb388104f": 23,
+    "t_4a6f68a21e5939": 23,
+    "t_52c04ec345af31": 23,
+    "t_957b89ae69008a": 23,
+    "t_b7de7c870317a8": 23
+  }
+}

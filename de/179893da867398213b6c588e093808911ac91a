@@ -1,0 +1,25 @@
+antomnievo/common/utils/trajectory_parser.py
+  s_d0b6e79f661095::t_71fc506919058b 11,13,218-221
+antomnievo/proposer/utils/pi_coding_agent_utils.py
+  s_d0b6e79f661095::t_d2b70362582f43 12,17,20,255
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "de179893da867398213b6c588e093808911ac91a",
+  "prompts": {},
+  "sessions": {
+    "s_d0b6e79f661095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d4a7fe86-d655-4930-9a35-8715dd9915be",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_71fc506919058b": 40,
+    "t_d53dbaa0db128e": 40
+  }
+}

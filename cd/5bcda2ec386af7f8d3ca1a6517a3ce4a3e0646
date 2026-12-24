@@ -1,0 +1,50 @@
+antomnievo/common/utils/trajectory_parser.py
+  s_d0b6e79f661095::t_7076c6149a8e89 125-144
+  s_d0b6e79f661095::t_4afe1234016f25 12
+  s_d0b6e79f661095::t_122c1eaf086697 202,204
+antomnievo/proposer/utils/pi_coding_agent_utils.py
+  s_d0b6e79f661095::t_5d94c8887539d9 25-26
+  s_d0b6e79f661095::t_16db71721d0081 124-125
+  s_d0b6e79f661095::t_538437bf84970c 18
+  s_d0b6e79f661095::t_b8d84982586c6d 237-243
+  s_d0b6e79f661095::t_58dfe43fb2a4e0 137-141,144-145
+  s_d0b6e79f661095::t_8c96aaed5d25f3 112-119
+antomnievo/proposer/pi_coding_agent_proposer.py
+  s_d0b6e79f661095::t_21e12064aa0988 130-135
+tests/test_pi_output_spill.py
+  s_d0b6e79f661095::t_39372418107dbf 152-189
+tests/test_pi_retry.py
+  s_d0b6e79f661095::t_1ec8043b061b61 94,116,130,145,170,192,210,236,260,282
+  s_d0b6e79f661095::t_ab9ea5cc1db367 98,147-149,172-174,211-213,238-240,261-263,283-285
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "cd5bcda2ec386af7f8d3ca1a6517a3ce4a3e0646",
+  "prompts": {},
+  "sessions": {
+    "s_d0b6e79f661095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d4a7fe86-d655-4930-9a35-8715dd9915be",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_122c1eaf086697": 31,
+    "t_16db71721d0081": 31,
+    "t_1ec8043b061b61": 31,
+    "t_21e12064aa0988": 31,
+    "t_39372418107dbf": 31,
+    "t_4afe1234016f25": 31,
+    "t_538437bf84970c": 31,
+    "t_58dfe43fb2a4e0": 31,
+    "t_5d94c8887539d9": 31,
+    "t_7076c6149a8e89": 31,
+    "t_8c96aaed5d25f3": 31,
+    "t_ab9ea5cc1db367": 31,
+    "t_b8d84982586c6d": 31
+  }
+}

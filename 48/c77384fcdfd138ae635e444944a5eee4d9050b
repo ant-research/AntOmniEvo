@@ -1,0 +1,30 @@
+tests/test_pi_output_spill.py
+  s_d0b6e79f661095::t_55743131260401 283-285
+  s_d0b6e79f661095::t_fdd2df6f6729b7 307
+  s_d0b6e79f661095::t_c9ed0cc436482b 254-266,270,277-282,286,300-301,304,311,315-415
+  s_d0b6e79f661095::t_5c5cef6f9ba922 159-163,267-269,271-276,305-306,308-310,312-314
+  s_d0b6e79f661095::t_5d5622c95dba0e 189,287-299,302-303
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.8.0",
+  "base_commit_sha": "48c77384fcdfd138ae635e444944a5eee4d9050b",
+  "prompts": {},
+  "sessions": {
+    "s_d0b6e79f661095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d4a7fe86-d655-4930-9a35-8715dd9915be",
+        "model": "antchat/GLM-5.3"
+      },
+      "human_author": "断岳 <lyuyubin.lyb@antgroup.com>"
+    }
+  },
+  "trace_turns": {
+    "t_55743131260401": 33,
+    "t_5c5cef6f9ba922": 33,
+    "t_5d5622c95dba0e": 33,
+    "t_c9ed0cc436482b": 33,
+    "t_fdd2df6f6729b7": 33
+  }
+}
