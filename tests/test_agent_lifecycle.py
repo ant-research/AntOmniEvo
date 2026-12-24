@@ -481,8 +481,8 @@ class TestClaudeDegenerateSession:
     def _stub_cli(monkeypatch, raw):
         """Replace the subprocess call, not invoke_agent — the real
         invoke_agent must run for this to test anything."""
-        async def fake_invoke(prompt, cwd, config):
-            return raw
+        async def fake_invoke(prompt, cwd, config, *, parse_fn):
+            return parse_fn(raw.splitlines())
         monkeypatch.setattr(claude_code_proposer_mod, "invoke_claude_code", fake_invoke)
 
     def test_degenerate_clean_exit_lands_in_trajectory_errors(self, tmp_path, monkeypatch):
@@ -497,11 +497,11 @@ class TestClaudeDegenerateSession:
         """The regression this guards: a half-finished edit must not become a candidate."""
         proposer, root, child = self._proposer(str(tmp_path))
 
-        async def fake_invoke(prompt, cwd, config):
+        async def fake_invoke(prompt, cwd, config, *, parse_fn):
             # The half-finished edit actually lands on disk, as a real agent leaves it.
             with open(os.path.join(cwd, "SKILL.md"), "w") as f:
                 f.write("half-finished edit")
-            return _claude_degenerate_events()
+            return parse_fn(_claude_degenerate_events().splitlines())
 
         monkeypatch.setattr(claude_code_proposer_mod, "invoke_claude_code", fake_invoke)
         result = asyncio.run(proposer._run_mutation_pipeline(
@@ -518,12 +518,12 @@ class TestClaudeDegenerateSession:
             "type": "result", "subtype": subtype, "is_error": subtype != "success", "result": "Done",
             "usage": {"input_tokens": 100, "output_tokens": 20},
         })
-        invoke = AsyncMock(return_value=raw)
+        invoke = AsyncMock(return_value=parse_stream_json(raw))
         monkeypatch.setattr(claude_code_proposer_mod, "invoke_claude_code", invoke)
 
         trajectory, stats = asyncio.run(proposer.invoke_agent("p", child.artifact_dir))
 
-        invoke.assert_awaited_once_with("p", child.artifact_dir, proposer._config)
+        invoke.assert_awaited_once_with("p", child.artifact_dir, proposer._config, parse_fn=parse_stream_json)
         assert trajectory.root_span_list[-1].output == "Done"
         assert bool(trajectory.errors) == (subtype != "success")
         assert stats.input_tokens == 100
