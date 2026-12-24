@@ -16,6 +16,7 @@ aborts the whole propose phase.
 
 import asyncio
 import logging
+import re
 
 from tenacity import retry_if_exception
 
@@ -35,6 +36,13 @@ _RETRYABLE_MARKERS: tuple[str, ...] = (
     "connection error", "connection reset", "connection refused",
     "connection closed", "connect timeout",
 )
+# Unlike a bare substring, a status-shaped 500 does not accidentally turn
+# unrelated record sizes, timestamps or identifiers into transient errors.
+_HTTP_500 = re.compile(
+    r"(?<!\d)500\s+(?:internal\s+)?server\s+error\b"
+    r"|\b(?:http(?:/\d(?:\.\d+)?)?|status(?:[_ ]code)?|error(?:[_ ]code)?|stderr)\s*[:=]?\s*500\b"
+)
+
 # Substrings that mark a non-transient auth/permission failure. Checked first:
 # if any is present the error is 'fatal' regardless of concurrent retryable
 # markers (e.g. a "401" output bundled with "rate limit" text still stays
@@ -53,15 +61,14 @@ class AgentOutputBudgetExceededError(RuntimeError):
     """An agent subprocess emitted more output than the configured cap.
 
     Subclasses RuntimeError so it joins the single exception-based retry path,
-    but its message deliberately contains no ``_RETRYABLE_MARKERS``, so
-    ``classify_agent_error`` rates it 'unknown' and ``is_retryable_agent_error``
-    is False — a runaway output loop is a bug, not a transient gateway error,
-    and retrying it would just burn the budget again.
+    but is explicitly excluded from retries — a runaway output loop is a
+    bug, not a transient gateway error, and retrying it would just burn the
+    budget again.
     """
 
 
 class AgentEmptyResponseError(RuntimeError):
-    """Pi's model returned repeated empty responses (transient gateway overload).
+    """An agent model returned repeated empty responses (transient gateway overload).
 
     Distinct from message-based classification: an empty assistant message
     carries no error text, so nothing matches ``_RETRYABLE_MARKERS`` and the
@@ -84,7 +91,7 @@ def classify_agent_error(text: str) -> str:
     low = text.lower()
     if any(m in low for m in _FATAL_MARKERS):
         return "fatal"
-    if any(m in low for m in _RETRYABLE_MARKERS):
+    if any(m in low for m in _RETRYABLE_MARKERS) or low.strip() == "500" or _HTTP_500.search(low):
         return "retryable"
     return "unknown"
 
@@ -95,6 +102,8 @@ def is_retryable_agent_error(exc: BaseException) -> bool:
     gateway overload by shape, no error text to classify). Auth (401/403)
     and unknown errors return False — not retried (retrying auth is pointless,
     retrying unknowns masks bugs)."""
+    if isinstance(exc, (AgentOutputBudgetExceededError, AgentTimeoutError)):
+        return False
     if isinstance(exc, AgentEmptyResponseError):
         return True
     return isinstance(exc, RuntimeError) and classify_agent_error(str(exc)) == "retryable"
@@ -103,7 +112,7 @@ def is_retryable_agent_error(exc: BaseException) -> bool:
 # Retry only on transient exceptions. Callers that surface a transient result
 # (e.g. a clean Pi exit whose parsed trajectory carries a rate-limit error) should
 # raise a RuntimeError so it joins this single retry path — see
-# ``PiCodingAgentProposer._invoke_pi_once``. Matches the repo's kira_agent
+# the shared proposer invocation path. Matches the repo's kira_agent
 # retry-on-exception idiom.
 RETRYABLE = retry_if_exception(is_retryable_agent_error)
 
@@ -115,6 +124,6 @@ def log_retry_sleep(retry_state) -> None:
     exc = outcome.exception() if outcome is not None else None
     cause = str(exc)[:200] if exc is not None else "transient error"
     logger.warning(
-        f"Pi transient error (attempt {retry_state.attempt_number}/"
+        f"Coding agent transient error (attempt {retry_state.attempt_number}/"
         f"{MAX_RETRY_ATTEMPTS}), retrying in {wait:.1f}s: {cause}"
     )

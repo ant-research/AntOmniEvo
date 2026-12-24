@@ -1,5 +1,3 @@
-import logging
-
 from antomnievo.common.utils.trajectory_parser import parse_stream_json
 from antomnievo.interface.candidate_store import CandidateStore
 from antomnievo.interface.evaluator import Evaluator
@@ -13,9 +11,6 @@ from antomnievo.proposer.utils.claude_code_utils import (
     ClaudeCodeConfig,
     invoke_claude_code,
 )
-from antomnievo.proposer.utils.trajectory_utils import find_degenerate_ending
-
-logger = logging.getLogger(__name__)
 
 
 class ClaudeCodeProposer(BaseProposer):
@@ -38,17 +33,6 @@ class ClaudeCodeProposer(BaseProposer):
         re-summarizing into compact per-data_id result files — the propose
         phase then reads these summaries instead of the raw run data, keeping
         its context small and stable regardless of how many runs exist.
-
-    .. warning::
-        This backend is UNFINISHED. Development moved to PiCodingAgentProposer
-        midway; this class works end-to-end in principle (analysis, mutation,
-        and reflection / mara chain are inherited from BaseProposer, which
-        only requires ``invoke_agent``) but never received the pi backend's
-        hardening (see the TODO at ``invoke_agent``): no retry on transient
-        gateway errors (429/5xx), no agent-error classification, degenerate
-        sessions fail the phase instead of retrying in-slot. Note the
-        reflection path in particular has never been exercised with this
-        backend — treat it as unverified here.
     """
 
     def __init__(
@@ -70,6 +54,8 @@ class ClaudeCodeProposer(BaseProposer):
         config_dir: str | None = None,
         skip_perfect_score_runs: bool = False,
         last_n_analysis: int | None = None,
+        perfect_score_threshold: float = 1.0,
+        max_analyses_per_cycle: int | None = None,
     ):
         """
         Args:
@@ -99,9 +85,12 @@ class ClaudeCodeProposer(BaseProposer):
                 compact earlier. See https://code.claude.com/docs/en/env-vars
             config_dir: Directory for Claude Code configuration (CLAUDE_CONFIG_DIR).
                 See https://code.claude.com/docs/en/env-vars
-            skip_perfect_score_runs: If True, always skip runs with score >= 1.0
+            skip_perfect_score_runs: If True, skip runs with score >= perfect_score_threshold
                 from analysis, regardless of total run count. Prevents the analysis
                 agent from proposing unnecessary changes to already-perfect cases.
+            last_n_analysis: Limit the analyses supplied to the mutator.
+            perfect_score_threshold: Score at or above which a run is considered perfect.
+            max_analyses_per_cycle: Optional analysis cap (see BaseProposer).
         """
         super().__init__(
             tunable_artifact_schema=tunable_artifact_schema,
@@ -112,6 +101,8 @@ class ClaudeCodeProposer(BaseProposer):
             concurrency=concurrency,
             skip_perfect_score_runs=skip_perfect_score_runs,
             last_n_analysis=last_n_analysis,
+            perfect_score_threshold=perfect_score_threshold,
+            max_analyses_per_cycle=max_analyses_per_cycle,
         )
         self._config = ClaudeCodeConfig(
             claude_code_path=claude_code_path,
@@ -124,34 +115,10 @@ class ClaudeCodeProposer(BaseProposer):
             autocompact_pct=autocompact_pct,
             config_dir=config_dir,
         )
-        logger.warning(
-            "ClaudeCodeProposer is unfinished: development moved to "
-            "PiCodingAgentProposer midway, and this backend never received "
-            "pi's retry/error-classification hardening (see class docstring). "
-            "Prefer PiCodingAgentProposer."
-        )
 
     async def invoke_agent(self, prompt: str, cwd: str) -> tuple[Trajectory, UsageStats]:
-        """Invoke Claude Code CLI and return parsed trajectory and stats."""
-        # TODO(claude-backend): unfinished backend — development moved to
-        # PiCodingAgentProposer midway. Port pi's hardening here (or better,
-        # into BaseProposer so both backends share it):
-        #   1. tenacity retry on transient gateway errors (429/5xx), holding
-        #      the semaphore across backoff like _invoke_pi_once does;
-        #   2. classify_agent_error over trajectory.errors so transients join
-        #      the retry path and fatals surface immediately;
-        #   3. raise AgentEmptyResponseError on a degenerate ending instead of
-        #      appending to trajectory.errors, so it retries in-slot.
-        # Remove the __init__ warning once this lands.
-        async with self._sem:
-            trajectory, stats = await invoke_claude_code(prompt, cwd, self._config, parse_fn=parse_stream_json)
-        # Under gateway overload the model can return empty assistant messages;
-        # the CLI retries internally and exits 0, so the result event still
-        # reads "success" and nothing lands in trajectory.errors. Detect that by
-        # span shape — same rule the pi backend applies — so a half-finished
-        # session is not rolled out as a candidate.
-        if not trajectory.errors:
-            degenerate = find_degenerate_ending(trajectory)
-            if degenerate:
-                trajectory.errors.append(f"Claude Code trajectory degenerate: {degenerate}")
-        return trajectory, stats
+        """Invoke Claude Code with the shared proposer retry and trajectory checks."""
+        return await self._invoke_agent_with_retry(
+            "Claude Code",
+            lambda: invoke_claude_code(prompt, cwd, self._config, parse_fn=parse_stream_json),
+        )

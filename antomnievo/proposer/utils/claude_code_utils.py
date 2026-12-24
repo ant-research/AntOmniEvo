@@ -6,12 +6,16 @@ Provides:
 """
 
 import asyncio
+import contextlib
+import json
 import logging
 import os
+import shlex
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import BinaryIO, TypeVar, overload
 
 from antomnievo.common.utils.errors import AgentOutputBudgetExceededError, AgentTimeoutError
@@ -21,6 +25,19 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 _MAX_STDOUT_BYTES = 64 * 1024 * 1024
+_MAX_PROMPT_ARG_BYTES = 100_000
+
+
+def _hook_settings() -> str:
+    # Claude supports inline JSON --settings. The packaged hook does not
+    # depend on the target cwd, user settings directory, or shell PATH.
+    script = Path(__file__).with_name("claude_safety_hook.py").resolve(strict=True)
+    command = shlex.join([sys.executable, "-I", str(script)])
+    return json.dumps({
+        "disableAllHooks": False,
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]},
+    })
+
 
 
 @dataclass
@@ -84,7 +101,7 @@ async def invoke_claude_code(
     """Run Claude Code with file-backed stdout and stderr.
 
     Args:
-        prompt: The prompt to send to Claude Code via -p flag.
+        prompt: Prompt sent via -p, or text stdin for prompts too large for argv.
         cwd: Working directory for the subprocess.
         config: Claude Code configuration (path, model, env vars, etc.).
         parse_fn: Optional synchronous consumer of the stream-json lines.
@@ -107,8 +124,12 @@ async def invoke_claude_code(
         "--model", config.model,
         "--dangerously-skip-permissions",
         "--max-turns", str(config.max_turns),
-        "-p", prompt,
+        "--settings", _hook_settings(),
+        "-p",
     ]
+    long_prompt = len(prompt) > _MAX_PROMPT_ARG_BYTES or len(prompt.encode("utf-8")) > _MAX_PROMPT_ARG_BYTES
+    if not long_prompt:
+        cmd.append(prompt)
     # Env var reference: https://code.claude.com/docs/en/env-vars
     env = os.environ.copy()
     # Ensure the venv bin directory (where entry-point scripts like
@@ -145,13 +166,25 @@ async def invoke_claude_code(
 
     # Let the child write directly to private files. Their lifetime includes
     # process cleanup and parsing, even when either raises or is cancelled.
-    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+    with (
+        tempfile.TemporaryFile() as stdout,
+        tempfile.TemporaryFile() as stderr,
+        tempfile.TemporaryFile() if long_prompt else contextlib.nullcontext() as stdin,
+    ):
+        # Claude print mode accepts text via stdin. Unlike Pi, it does not
+        # need @file syntax. A private, seekable file avoids feeding a pipe
+        # concurrently or retaining another prompt copy during communicate().
+        if stdin is not None:
+            for offset in range(0, len(prompt), 65536):
+                stdin.write(prompt[offset : offset + 65536].encode("utf-8"))
+            stdin.seek(0)
         process = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=cwd,
             stdout=stdout.fileno(),
             stderr=stderr.fileno(),
             env=env,
+            **({"stdin": stdin.fileno()} if stdin is not None else {}),
         )
         try:
             await communicate_with_timeout(process, config.timeout, "Claude Code")

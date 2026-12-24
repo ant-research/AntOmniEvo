@@ -6,9 +6,18 @@ Subclasses implement the agent-specific invoke_agent() method.
 import asyncio
 import logging
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
+from tenacity import retry, stop_after_attempt, wait_exponential, wait_random
+
+from antomnievo.common.utils.errors import (
+    MAX_RETRY_ATTEMPTS,
+    RETRYABLE,
+    AgentEmptyResponseError,
+    classify_agent_error,
+    log_retry_sleep,
+)
 from antomnievo.common.utils.fs_utils import file_written_since, snapshot_files
 from antomnievo.interface.candidate_store import NO_ANALYSIS_RESULTS, CandidateStore
 from antomnievo.interface.evaluator import Evaluator
@@ -29,7 +38,7 @@ from antomnievo.proposer.utils.reflection_utils import (
     build_attributed_changelog,
     preload_chain_analyses_for_data_id,
 )
-from antomnievo.proposer.utils.trajectory_utils import check_trajectory_issues
+from antomnievo.proposer.utils.trajectory_utils import check_trajectory_issues, find_degenerate_ending
 
 _MTIME_EPS = 1e-6
 _SCRIPT_VALIDATE_ANALYSIS = "validate-analysis"
@@ -119,6 +128,44 @@ class BaseProposer(Proposer):
         parse the output, and return a Trajectory + UsageStats.
         """
         ...
+
+    async def _invoke_agent_with_retry(
+        self,
+        backend: str,
+        invoke_once: Callable[[], Awaitable[tuple[Trajectory, UsageStats]]],
+    ) -> tuple[Trajectory, UsageStats]:
+        """Hold the concurrency slot across invocation attempts and backoff."""
+        async with self._sem:
+            return await self._invoke_agent_once(backend, invoke_once)
+
+    @retry(
+        stop=stop_after_attempt(MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=2, exp_base=2, min=2, max=60) + wait_random(0, 1),
+        retry=RETRYABLE,
+        reraise=True,
+        before_sleep=log_retry_sleep,
+    )
+    async def _invoke_agent_once(
+        self,
+        backend: str,
+        invoke_once: Callable[[], Awaitable[tuple[Trajectory, UsageStats]]],
+    ) -> tuple[Trajectory, UsageStats]:
+        """Retry only transient gateway errors or degenerate clean exits.
+
+        Both raised errors and errors parsed from a clean CLI exit use the
+        same retry policy. Preserve fatal/unknown trajectories (including
+        mixed transient and unknown errors) so the phase can retain the
+        failure evidence; retry only when every reported error is transient.
+        """
+        trajectory, stats = await invoke_once()
+        if trajectory.errors:
+            if all(classify_agent_error(error) == "retryable" for error in trajectory.errors):
+                raise RuntimeError(f"{backend} trajectory transient error: {trajectory.errors[0]}")
+        else:
+            degenerate = find_degenerate_ending(trajectory)
+            if degenerate:
+                raise AgentEmptyResponseError(f"{backend} trajectory degenerate: {degenerate}")
+        return trajectory, stats
 
     # ── Public interface ─────────────────────────────────────────────
 
