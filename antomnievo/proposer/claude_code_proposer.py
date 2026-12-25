@@ -18,6 +18,7 @@ from antomnievo.model.usage_stats import UsageStats
 from antomnievo.proposer.base_proposer import BaseProposer
 from antomnievo.proposer.utils.claude_attempt_workspace import (
     ClaudeAttemptWorkspace,
+    PublicationGuard,
     file_state,
     live_tree_state,
 )
@@ -170,22 +171,34 @@ class ClaudeCodeProposer(BaseProposer):
     async def _invoke_analysis_agent(
         self, prompt: str, parent_meta: CandidateMeta, result_path: str, *, data_id: str, run_files: list[str],
     ) -> tuple[Trajectory, UsageStats]:
-        return await self._invoke_agent_with_retry(
-            "Claude Code", lambda: self._staged_attempt(
-                prompt, parent_meta, result_path, data_id=data_id, run_files=run_files
-            )
-        )
+        return await self._invoke_staged(prompt, parent_meta, result_path=result_path, data_id=data_id, run_files=run_files)
 
     async def _invoke_mutation_agent(
         self, prompt: str, new_meta: CandidateMeta,
     ) -> tuple[Trajectory, UsageStats]:
-        return await self._invoke_agent_with_retry(
-            "Claude Code", lambda: self._staged_attempt(prompt, new_meta)
-        )
+        return await self._invoke_staged(prompt, new_meta)
+
+    async def _invoke_staged(
+        self, prompt: str, meta: CandidateMeta, *, result_path: str | None = None,
+        data_id: str | None = None, run_files: list[str] | None = None,
+    ) -> tuple[Trajectory, UsageStats]:
+        changelog = self.candidate_store.changelog_path(meta.candidate_id)
+        inputs = run_files or []
+        files = [changelog, *inputs]
+        if result_path is not None:
+            files.append(result_path)
+        guard = PublicationGuard(meta.artifact_dir, files)
+
+        async def invoke_once():
+            if guard.changed():
+                raise AgentClassifiedError("Live candidate changed before Claude attempt", "unknown")
+            return await self._staged_attempt(prompt, meta, result_path, data_id, inputs, changelog, guard)
+
+        return await self._invoke_agent_with_retry("Claude Code", invoke_once)
 
     async def _staged_attempt(
-        self, prompt: str, meta: CandidateMeta, result_path: str | None = None, *,
-        data_id: str | None = None, run_files: list[str] | None = None,
+        self, prompt: str, meta: CandidateMeta, result_path: str | None, data_id: str | None,
+        run_files: list[str], changelog: str, guard: PublicationGuard,
     ) -> tuple[Trajectory, UsageStats]:
         # Keep the staging root on the publication filesystem. Each attempt
         # starts from the unchanged real candidate. Concurrent analysis calls
@@ -193,27 +206,9 @@ class ClaudeCodeProposer(BaseProposer):
         root = Path(meta.data_dir if result_path is not None else meta.artifact_dir).absolute().parent
         with tempfile.TemporaryDirectory(prefix=".claude-attempt-", dir=root, ignore_cleanup_errors=True) as temp:
             try:
-                changelog = self.candidate_store.changelog_path(meta.candidate_id)
-
-                def live_state():
-                    return (
-                        live_tree_state(Path(meta.artifact_dir)),
-                        file_state(Path(changelog)),
-                        file_state(Path(result_path)) if result_path is not None else None,
-                    )
-
-                live_before = live_state()
-
-                def live_changed():
-                    try:
-                        return live_state() != live_before
-                    except (OSError, ValueError):
-                        # Removed/redirected outputs cannot be trusted either.
-                        return True
-
                 staging = asyncio.create_task(asyncio.to_thread(
                     ClaudeAttemptWorkspace, meta.artifact_dir, meta.data_dir, temp,
-                    changelog_path=changelog, result_path=result_path, run_files=run_files or [],
+                    changelog_path=changelog, result_path=result_path, run_files=run_files, guard=guard,
                 ))
                 try:
                     attempt = await asyncio.shield(staging)
@@ -221,7 +216,7 @@ class ClaudeCodeProposer(BaseProposer):
                     # A worker thread cannot be cancelled. Join it before removing its directory.
                     await asyncio.gather(staging, return_exceptions=True)
                     raise
-                if live_changed():
+                if guard.changed():
                     raise ValueError("Live candidate changed while copying attempt inputs")
                 cwd = attempt.staged_data if result_path is not None else attempt.staged_artifact
                 before = file_state(attempt.analysis_output(result_path)) if result_path is not None else None
@@ -244,14 +239,14 @@ class ClaudeCodeProposer(BaseProposer):
                     attempt.prompt(prompt), str(cwd), config, parse_fn=_parse_completion
                 )
             except Exception as exc:
-                if live_changed():
+                if guard.changed():
                     raise AgentClassifiedError(
                         "Claude Code modified live candidate outputs outside its staged attempt; not retrying",
                         "unknown", trajectory=getattr(exc, "trajectory", None),
                         usage_stats=getattr(exc, "usage_stats", None),
                     ) from exc
                 raise
-            if live_changed():
+            if guard.changed():
                 raise AgentClassifiedError(
                     "Claude Code modified live candidate outputs outside its staged attempt; not publishing",
                     "unknown", trajectory=trajectory, usage_stats=stats,

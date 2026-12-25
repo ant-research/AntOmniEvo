@@ -156,7 +156,9 @@ sequenceDiagram
 - **Phase 2 变异**(`_mutate`):起一个 coding agent(cwd = child `artifact_dir`),读多份 analysis、去重 / 消解矛盾、原地改文件,前后各对全部文件的路径、mtime、大小做一次快照(新增、修改、删除都算改动);跑完先落盘 Phase-2 trajectory 再判错(`trajectory.errors` 非空 → 失败;无文件改动 → 失败),然后**必须**跑 `append-changelog` 把 diff 追加到 `{new_data_dir}/changelog.jsonl`。
 - **`RunAnalysis`**:`data_id` + `trajectory_analysis: list[str]` + `actions: list[ArtifactAction]` + `data_quality_issues: list[str]`(与上面互斥)。`ArtifactAction` = `file`(相对 artifact 根的具体路径)+ `operation`(add/delete/modify)+ `artifact_issue`(诊断)+ `change`(modify 用 BEFORE/AFTER)+ `resolves[]`(回指 `trajectory_analysis` 下标,必须非空且在范围内)。
 - **反思流程**(`reflect`):Phase 1 改用 `REFLECTION_ANALYSIS_PROMPT_TEMPLATE`,把整条链上下文(chain_id_path、逐题分数表带 Δ 列、归属化 changelog、每个链节对该 data_id 已有 analysis、链节 run 文件)**预加载进 prompt**,强制五法诊断 + A–I 诊断表,偏好 REMOVE/REPLACE、要求点名责任链节、找「丢失的赢点」。Phase 2 机制完全不变,链路学习只体现在 analysis JSON 一层。
-- **两个内置后端** 共用阶段编排。Pi 使用 extension；Claude 使用失败时阻止工具调用的 PreToolUse hook（Claude Code ≥2.1.295）。Claude 每次尝试都使用独立的产物和变更日志副本。分析阶段还会复制本轮指定的训练记录和该样本已有的分析结果。中断的事件流可以恢复用量，但发布修改需要唯一且成功的终态结果。分析文件须通过 CLI 校验并匹配目标 data_id。修改产物时须保留原有变更日志，追加有效记录，并确保最后一条记录的文件列表和差异与候选一致。CLI 截断差异时只能核对可见内容和文件列表。这不是操作系统沙箱，任意 shell 访问仍需文件系统/容器隔离。所有尝试中 CLI 已报告的 token 用量会累计。如果终态 result 没有报告用量，则按 API message ID 对 assistant 消息的用量去重；终态已报告的总量优先。CLI 未报告的用量不作估算。
+- **两个内置后端** 共用阶段编排。Pi 使用 extension；Claude 使用失败时阻止工具调用的 PreToolUse hook（Claude Code ≥2.1.295）。Claude 每次尝试都使用独立的产物和变更日志副本。分析阶段还会复制本轮指定的训练记录和该样本已有的分析结果。中断的事件流可以恢复用量，但发布修改需要唯一且成功的终态结果。分析文件须通过 CLI 校验并匹配目标 data_id。修改产物时须保留原有变更日志，追加有效记录，并确保最后一条记录的文件列表和差异与候选一致。CLI 截断差异时只能核对可见内容和文件列表。这不是操作系统沙箱，任意 shell 访问仍需文件系统/容器隔离。系统会累计各次尝试能恢复的 token 用量。如果终态 result 没有报告用量，则按 API message ID 对 assistant 消息的用量去重；终态已报告的总量优先。CLI 未报告的用量不作估算。
+
+Claude 各次重试共用初始版本。在发布前，写入者取得候选目录下的 `.claude-publish.lock` 目录锁，并复核产物、日志、本轮训练输入与目标分析文件。锁仅协调遵守协议的写入者。进程异常终止后，如有遗留锁，须先确认没有活跃写入并核对候选状态，再手动移除空锁目录。超出 64 MiB 的 stdout 即使伴随非零退出也不会重试。超时仍报告超时。超限时仅尝试从开头和末尾各 1 MiB 的完整事件恢复用量，若缺少终态汇总，中间的用量可能遗漏。
 
 ## 6. 进化算法
 

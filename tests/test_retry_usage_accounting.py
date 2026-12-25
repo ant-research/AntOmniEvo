@@ -254,3 +254,30 @@ async def test_analysis_failure_and_save_failure_preserve_known_usage(save_fails
     assert ("disk full" if save_fails else "exhausted") in result.error_message
     assert result.stats == UsageStats(input_tokens=26, output_tokens=5, cache_creation_input_tokens=30, cache_read_input_tokens=36)
     proposer.candidate_store.save_analysis_trajectory.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_code", [0, 1, None])
+async def test_oversize_never_retries_and_recovers_early_usage(fake_cli, tmp_path, monkeypatch, exit_code):
+    monkeypatch.setattr(claude_code_utils, "_MAX_STDOUT_BYTES", 2048)
+    monkeypatch.setattr(claude_code_utils, "_RESULT_TAIL_BYTES", 1024)
+    output = _partial_stream() + b"x" * 5000 + b"\n"
+    cli = fake_cli([(exit_code, output, b"HTTP 429"), (0, _stream("done"), b"")])
+    expected = AgentTimeoutError if exit_code is None else claude_code_utils.AgentOutputBudgetExceededError
+    with pytest.raises(expected) as exc:
+        await _proposer().invoke_agent("test", str(tmp_path))
+    cli.assert_awaited_once()
+    assert exc.value.trajectory.metadata["claude_output_truncated"]
+    assert exc.value.usage_stats == PARTIAL_USAGE
+
+
+@pytest.mark.asyncio
+async def test_oversize_terminal_usage_overrides_head_even_on_gateway_failure(fake_cli, tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_code_utils, "_MAX_STDOUT_BYTES", 2048)
+    monkeypatch.setattr(claude_code_utils, "_RESULT_TAIL_BYTES", 1024)
+    output = _partial_stream() + b"x" * 5000 + b"\n" + _stream("HTTP 429", RETRY_USAGE, error=True)
+    cli = fake_cli([(1, output, b"HTTP 429")])
+    with pytest.raises(claude_code_utils.AgentOutputBudgetExceededError) as exc:
+        await _proposer().invoke_agent("test", str(tmp_path))
+    cli.assert_awaited_once()
+    assert exc.value.usage_stats == RETRY_USAGE

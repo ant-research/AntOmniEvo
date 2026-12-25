@@ -235,14 +235,18 @@ def _failure_result(stdout: BinaryIO):
     try:
         size = os.fstat(stdout.fileno()).st_size
         if size > _MAX_STDOUT_BYTES:
-            # The bounded tail can still contain the authoritative terminal
-            # usage/error result when the full trajectory is over budget.
-            offset = max(0, size - _RESULT_TAIL_BYTES)
-            stdout.seek(offset)
-            raw = stdout.read(_RESULT_TAIL_BYTES)
-            if offset:
-                raw = raw.partition(b"\n")[2]
-            return parse_stream_json(raw.decode(errors="replace"))
+            # Bound total diagnostic work even for runaway output. Keep early
+            # assistant usage and terminal totals; parse each complete event once.
+            window = _RESULT_TAIL_BYTES
+            stdout.seek(0)
+            if size <= 2 * window:
+                return parse_stream_json(_lines(stdout, size))
+            head = stdout.read(window).rpartition(b"\n")[0]
+            stdout.seek(size - window - 1)
+            tail = stdout.read(window + 1).partition(b"\n")[2]
+            trajectory, stats = parse_stream_json((head + b"\n" + tail).decode(errors="replace"))
+            trajectory.metadata["claude_output_truncated"] = True
+            return trajectory, stats
         stdout.seek(0)
         return parse_stream_json(_lines(stdout, size))
     except Exception:
@@ -303,7 +307,7 @@ async def invoke_claude_code(
         The parser result, or raw stdout when no parser is supplied.
 
     Raises:
-        AgentOutputBudgetExceededError: A successful run exceeded the stdout budget.
+        AgentOutputBudgetExceededError: The CLI exceeded the stdout budget (even on a nonzero exit).
         RuntimeError: If Claude Code exits with a non-zero return code.
         AgentTimeoutError: If Claude Code exceeds ``config.timeout``; the
             process and its children are killed before raising.
@@ -390,6 +394,12 @@ async def invoke_claude_code(
             exc.trajectory = trajectory
             exc.usage_stats = stats
             raise
+        # Resource exhaustion takes precedence over a retryable exit diagnostic.
+        size = os.fstat(stdout.fileno()).st_size
+        if size > _MAX_STDOUT_BYTES:
+            exc = AgentOutputBudgetExceededError("Claude Code stdout exceeded the output budget")
+            exc.trajectory, exc.usage_stats = _failure_result(stdout)
+            raise exc
         if process.returncode != 0:
             stderr_msg = _tail(stderr, 4 * 1024) or "(no stderr output)"
             stdout_msg = _tail(stdout, 16 * 1024) or "(no stdout output)"
@@ -416,11 +426,6 @@ async def invoke_claude_code(
                 classification, trajectory=trajectory, usage_stats=stats,
             )
 
-        size = os.fstat(stdout.fileno()).st_size
-        if size > _MAX_STDOUT_BYTES:
-            exc = AgentOutputBudgetExceededError("Claude Code stdout exceeded the output budget")
-            exc.trajectory, exc.usage_stats = _failure_result(stdout)
-            raise exc
         stdout.seek(0)
         if parse_fn is not None:
             return parse_fn(_lines(stdout, size))

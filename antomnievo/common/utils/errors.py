@@ -39,13 +39,6 @@ _RETRYABLE_MARKERS: tuple[str, ...] = (
     "connection error", "connection reset", "connection refused",
     "connection closed", "connect timeout",
 )
-# Unlike a bare substring, a status-shaped 500 does not accidentally turn
-# unrelated record sizes, timestamps or identifiers into transient errors.
-_HTTP_500 = re.compile(
-    r"(?<!\d)500\s+(?:internal\s+)?server\s+error\b"
-    r"|\b(?:http(?:/\d(?:\.\d+)?)?|status(?:[_ ]code)?|error(?:[_ ]code)?|stderr)\s*[:=]?\s*500\b"
-)
-
 # Substrings that mark a non-transient auth/permission failure. Checked first:
 # if any is present the error is 'fatal' regardless of concurrent retryable
 # markers (e.g. a "401" output bundled with "rate limit" text still stays
@@ -107,7 +100,9 @@ def classify_agent_error(text: str) -> str:
     low = text.lower()
     if any(m in low for m in _FATAL_MARKERS):
         return "fatal"
-    if any(m in low for m in _RETRYABLE_MARKERS) or low.strip() == "500" or _HTTP_500.search(low):
+    # Keep Pi's existing policy: it retries in place, so expanding it to 500
+    # could accept a previous attempt's edits. Claude handles 5xx separately.
+    if any(m in low for m in _RETRYABLE_MARKERS):
         return "retryable"
     return "unknown"
 

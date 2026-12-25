@@ -11,6 +11,8 @@ import re
 import shutil
 import stat
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from antomnievo.common.utils.fs_utils import file_written_since, snapshot_files
@@ -96,13 +98,48 @@ def live_tree_state(root: Path) -> dict[str, tuple[int, ...]]:
     return state
 
 
+class PublicationGuard:
+    """One version of the live inputs and destinations for an entire retry sequence."""
+
+    def __init__(self, artifact: str, files: list[str]):
+        self.artifact = Path(artifact).absolute()
+        self.files = [Path(path).absolute() for path in files]
+        self.baseline = self._state()
+
+    def _state(self):
+        return live_tree_state(self.artifact), [file_state(path) for path in self.files]
+
+    def changed(self) -> bool:
+        try:
+            return self._state() != self.baseline
+        except (OSError, ValueError):
+            return True
+
+    @contextmanager
+    def commit(self) -> Iterator[None]:
+        # Cooperating publishers share a stable path outside the replaced tree.
+        # Fail closed on contention or a stale lock. Never steal another writer's lock.
+        lock = self.artifact.parent / ".claude-publish.lock"
+        try:
+            lock.mkdir(mode=0o700)
+        except FileExistsError as exc:
+            raise ValueError("Candidate publication lock is already held") from exc
+        try:
+            if self.changed():
+                raise ValueError("Live candidate changed before publication")
+            yield
+        finally:
+            lock.rmdir()
+
+
 class ClaudeAttemptWorkspace:
     """One attempt's copied artifact/data trees and explicitly allowed outputs."""
 
     def __init__(
         self, artifact_dir: str, data_dir: str, temp_dir: str, *,
-        changelog_path: str, result_path: str | None, run_files: list[str],
+        changelog_path: str, result_path: str | None, run_files: list[str], guard: PublicationGuard,
     ):
+        self.guard = guard
         self.started = time.time()
         self.artifact = Path(artifact_dir).absolute()
         self.data = Path(data_dir).absolute()
@@ -157,7 +194,8 @@ class ClaudeAttemptWorkspace:
             raise ValueError(f"Invalid analysis result: {errors[0]}")
         dest = Path(result_path).absolute()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(staged, dest)
+        with self.guard.commit():
+            os.replace(staged, dest)
 
     def publish_mutation(self, changelog_path: str) -> None:
         _plain_tree(self.staged_artifact)
@@ -165,7 +203,7 @@ class ClaudeAttemptWorkspace:
         # A healthy response with no artifact modification is still a failed
         # mutation. In particular it must not publish a changelog-only edit.
         if snapshot_files(str(self.staged_artifact)) == self._artifact_before:
-            return
+            raise ValueError("No tunable-artifact files were modified")
         changelog = Path(changelog_path).absolute()
         staged_changelog = self.staged_data / changelog.relative_to(self.data)
         prior = changelog.read_bytes() if file_state(changelog) is not None else b""
@@ -173,13 +211,14 @@ class ClaudeAttemptWorkspace:
         _validate_changes(prior, proposed, self.artifact, self.staged_artifact)
         # Keep the original until both publications have succeeded. A
         # cancelled/failed invocation never reaches here.
-        backup = self.temp / "previous-artifact"
-        os.replace(self.artifact, backup)
-        try:
-            os.replace(self.staged_artifact, self.artifact)
-            os.replace(staged_changelog, changelog)
-        except BaseException:
-            if self.artifact.exists():
-                os.replace(self.artifact, self.staged_artifact)
-            os.replace(backup, self.artifact)
-            raise
+        with self.guard.commit():
+            backup = self.temp / "previous-artifact"
+            os.replace(self.artifact, backup)
+            try:
+                os.replace(self.staged_artifact, self.artifact)
+                os.replace(staged_changelog, changelog)
+            except BaseException:
+                if self.artifact.exists():
+                    os.replace(self.artifact, self.staged_artifact)
+                os.replace(backup, self.artifact)
+                raise
