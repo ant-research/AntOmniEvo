@@ -16,6 +16,7 @@ from antomnievo.common.utils.fs_utils import get_latest_mtime, is_noise, snapsho
 from antomnievo.common.utils.trajectory_parser import parse_stream_json
 from antomnievo.interface.candidate_store import CandidateStore
 from antomnievo.interface.evaluator import Evaluator
+from antomnievo.model.candidate_data import RunAnalysis
 from antomnievo.model.trajectory import Span, Trajectory
 from antomnievo.model.tunable_artifact_schema import FileSchema, FolderSchema, TunableArtifactSchema
 from antomnievo.model.usage_stats import UsageStats
@@ -586,6 +587,11 @@ class TestAnalysisResultVerification:
     reliably ends with "no files modified"."""
 
     def _run_analyze(self, proposer, store, parent_meta, fake_invoke):
+        run = store.run_file_path(parent_meta.candidate_id, "q1", "r1")
+        os.makedirs(os.path.dirname(run), exist_ok=True)
+        with open(run, "w") as f:
+            f.write("{}")
+
         async def fake_cli(prompt, cwd, config, *, parse_fn):
             return await fake_invoke(prompt, cwd)
 
@@ -607,7 +613,7 @@ class TestAnalysisResultVerification:
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()
 
-        with pytest.raises(RuntimeError, match="(?i)analysis result file was not written"):
+        with pytest.raises(RuntimeError, match=r"(?i)analysis result file was not written"):
             self._run_analyze(proposer, store, parent_meta, fake_invoke)
 
     def test_written_result_file_passes(self, proposer, store):
@@ -619,7 +625,7 @@ class TestAnalysisResultVerification:
             staged_result = os.path.join(cwd, os.path.relpath(result_path, parent_meta.data_dir))
             os.makedirs(os.path.dirname(staged_result), exist_ok=True)
             with open(staged_result, "w") as f:
-                f.write("{}")
+                f.write(RunAnalysis(data_id="q1").model_dump_json())
             return Trajectory(
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()
@@ -644,7 +650,7 @@ class TestAnalysisResultVerification:
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()
 
-        with pytest.raises(RuntimeError, match="(?i)analysis result file was not written"):
+        with pytest.raises(RuntimeError, match=r"(?i)analysis result file was not written"):
             self._run_analyze(proposer, store, parent_meta, fake_invoke)
 
 
@@ -665,6 +671,10 @@ class TestProposeGate:
 
 
 class TestMutationChangeDetection:
+    @pytest.fixture(autouse=True)
+    def _setup_change_log(self, record_change):
+        self.record_change = record_change
+
     def _run_mutation(self, proposer, store, edit):
         root = store.create_root()
         for name in ("SKILL.md", "bad_rule.md"):
@@ -674,6 +684,8 @@ class TestMutationChangeDetection:
 
         async def fake_invoke(prompt, cwd):
             edit(cwd)
+            if snapshot_files(cwd) != snapshot_files(root.artifact_dir):
+                self.record_change(root.artifact_dir, cwd)
             return Trajectory(
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()

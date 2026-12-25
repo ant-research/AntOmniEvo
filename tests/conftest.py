@@ -21,3 +21,21 @@ def mock_preflight_for_existing_cli_stubs(request, monkeypatch):
         from antomnievo.proposer.utils import claude_code_utils
 
         monkeypatch.setattr(claude_code_utils, "_verify_hook_preflight", AsyncMock())
+
+
+@pytest.fixture
+def record_change():
+    """Use the production CLI's diff generation for successful fake mutations."""
+    from pathlib import Path
+
+    from antomnievo.proposer.scripts.append_changelog import append_changelog
+
+    def record(original, cwd, **kwargs):
+        append_changelog(
+            str(original), str(cwd), str(Path(cwd).parent / "data" / "changelog.jsonl"),
+            "fix", "update candidate instructions",
+            "The previous rules missed an edge case. Adjust the guidance to cover the failing sample.",
+            **kwargs,
+        )
+
+    return record

@@ -32,16 +32,18 @@ VALID_TYPES = {"feat", "fix", "refactor", "perf", "docs", "style", "chore"}
 
 def validate_changelog_file(path: str) -> list[str]:
     """Validate a changelog.jsonl file. Returns list of error messages."""
-    errors: list[str] = []
-
     if not os.path.exists(path):
         return [f"File not found: {path}"]
 
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         lines = f.readlines()
 
-    if not lines:
-        return []
+    return validate_changelog_lines(lines)
+
+
+def validate_changelog_lines(lines: list[str]) -> list[str]:
+    """Apply the CLI checks to just the entries appended by one mutation."""
+    errors: list[str] = []
 
     for line_num, line in enumerate(lines, start=1):
         line = line.strip()
@@ -76,12 +78,14 @@ def validate_changelog_file(path: str) -> list[str]:
 
         # 5. subject length
         subject = entry.get("subject", "")
-        if len(subject) > 72:
+        if not subject.strip():
+            errors.append(f"{prefix}: subject is empty")
+        elif len(subject) > 72:
             errors.append(f"{prefix}: subject is {len(subject)} chars, max 72")
 
         # 6. body quality heuristics
         body = entry.get("body", "")
-        if not body:
+        if not body.strip():
             errors.append(f"{prefix}: body is empty — must describe the failure pattern, change, and hypothesis")
         elif len(body) < 50:
             errors.append(f"{prefix}: body is too short ({len(body)} chars) — expected a detailed 3-part explanation")
@@ -122,7 +126,7 @@ def main() -> None:
     else:
         line_count = 0
         try:
-            with open(args.file, "r", encoding="utf-8") as f:
+            with open(args.file, encoding="utf-8") as f:
                 for line in f:
                     if line.strip():
                         line_count += 1

@@ -521,7 +521,9 @@ class TestClaudeDegenerateSession:
 
         trajectory, stats = asyncio.run(proposer.invoke_agent("p", child.artifact_dir))
 
-        invoke.assert_awaited_once_with("p", child.artifact_dir, proposer._config, parse_fn=parse_stream_json)
+        invoke.assert_awaited_once_with(
+            "p", child.artifact_dir, proposer._config, parse_fn=claude_code_proposer_mod._parse_completion
+        )
         assert trajectory.root_span_list[-1].output == "Done"
         assert bool(trajectory.errors) == (subtype != "success")
         assert stats.input_tokens == 100

@@ -42,13 +42,13 @@ def _is_vague(value: str) -> str | None:
     return None
 
 
-def validate_analysis_file(path: str) -> list[str]:
+def validate_analysis_file(path: str, *, expected_data_id: str | None = None) -> list[str]:
     """Validate a single analysis result JSON file. Returns list of error messages."""
     if not os.path.exists(path):
         return [f"File not found: {path}"]
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except json.JSONDecodeError as e:
         return [f"Invalid JSON: {e}"]
@@ -57,6 +57,8 @@ def validate_analysis_file(path: str) -> list[str]:
         return [f"Expected a JSON object, got {type(data).__name__}"]
 
     errors: list[str] = []
+    if expected_data_id is not None and data.get("data_id") != expected_data_id:
+        errors.append("Analysis result belongs to a different data_id")
     prefix = f"data_id={data.get('data_id', '?')!r}"
 
     try:
@@ -85,7 +87,7 @@ def validate_analysis_file(path: str) -> list[str]:
                 continue
             for action_field in _REQUIRED_ACTION_FIELDS:
                 value = action.get(action_field)
-                if not value and value != 0:
+                if not value or (isinstance(value, str) and not value.strip()):
                     errors.append(f"{prefix}: actions[{j}].{action_field} is empty")
                     continue
                 if isinstance(value, str) and (vague := _is_vague(value)) is not None:

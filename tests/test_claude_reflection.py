@@ -29,7 +29,7 @@ def mock_hook_preflight(monkeypatch):
 
 
 @pytest.mark.parametrize("fatal", [False, True])
-def test_reflection_analysis_retry_and_mutation(monkeypatch, tmp_path, fatal):
+def test_reflection_analysis_retry_and_mutation(monkeypatch, tmp_path, fatal, record_change):
     store = LocalCandidateStore(str(tmp_path))
     root = store.create_root()
     Path(root.artifact_dir, "SKILL.md").write_text("old", encoding="utf-8")
@@ -79,6 +79,7 @@ def test_reflection_analysis_retry_and_mutation(monkeypatch, tmp_path, fatal):
                 path.write_text(analysis.model_dump_json(), encoding="utf-8")
             else:
                 Path(cwd, "SKILL.md").write_text("new rule", encoding="utf-8")
+                record_change(failed.artifact_dir, cwd)
             events = [
                 {"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}},
                 {"type": "result", "subtype": "success", "result": "done",

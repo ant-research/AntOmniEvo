@@ -200,7 +200,7 @@ class BaseProposer(Proposer):
         return trajectory, stats
 
     async def _invoke_analysis_agent(
-        self, prompt: str, parent_meta: CandidateMeta, result_path: str,
+        self, prompt: str, parent_meta: CandidateMeta, result_path: str, *, data_id: str, run_files: list[str],
     ) -> tuple[Trajectory, UsageStats]:
         return await self.invoke_agent(prompt, parent_meta.data_dir)
 
@@ -405,7 +405,9 @@ class BaseProposer(Proposer):
 
         start_ts = datetime.now().timestamp()
         result_path = self.candidate_store.analysis_result_path(parent_meta.candidate_id, data_id)
-        trajectory, stats = await self._invoke_analysis_agent(prompt, parent_meta, result_path)
+        trajectory, stats = await self._invoke_analysis_agent(
+            prompt, parent_meta, result_path, data_id=data_id, run_files=run_file_paths
+        )
         check_trajectory_issues(trajectory, phase=f"{phase_label}/{data_id}")
 
         if not trajectory.errors:

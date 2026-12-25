@@ -112,7 +112,6 @@ def classify_agent_error(text: str) -> str:
     return "unknown"
 
 
-
 # Claude result diagnostics and legacy stderr may still contain incidental
 # request IDs. Interpret only status-shaped numbers, not arbitrary substrings.
 _CLAUDE_STATUS = re.compile(
@@ -122,16 +121,23 @@ _CLAUDE_STATUS = re.compile(
 )
 
 
+# Match textual diagnostics as phrases. For example, "separate limits"
+# contains "rate limit" but is not evidence of a transient gateway failure.
+_CLAUDE_TRANSIENT = re.compile(
+    r"\b(?:rate[ _-]?limit(?:s|ed|ing)?|"
+    + "|".join(re.escape(m) for m in _RETRYABLE_MARKERS if not m.isdigit() and not m.startswith("rate"))
+    + r")(?:_(?:error|exceeded))?\b",
+    re.IGNORECASE,
+)
+
+
 def classify_claude_error_text(text: str) -> str:
     statuses = {int(match) for match in _CLAUDE_STATUS.findall(text)}
-    # Reuse textual markers without permitting codes inside request IDs,
-    # token counts or unrelated numbers to dominate the classification.
-    textual = classify_agent_error(re.sub(r"\d+", " ", text))
-    if statuses & {401, 403} or textual == "fatal":
+    if statuses & {401, 403} or any(m in text.lower() for m in _FATAL_MARKERS if not m.isdigit()):
         return "fatal"
     if statuses:
         return "retryable" if all(code == 429 or 500 <= code <= 599 for code in statuses) else "unknown"
-    return textual
+    return "retryable" if _CLAUDE_TRANSIENT.search(text) else "unknown"
 
 
 def is_retryable_agent_error(exc: BaseException) -> bool:

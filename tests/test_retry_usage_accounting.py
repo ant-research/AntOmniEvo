@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from antomnievo.common.utils.errors import AgentTimeoutError, MAX_RETRY_ATTEMPTS
+from antomnievo.common.utils.errors import MAX_RETRY_ATTEMPTS, AgentTimeoutError
 from antomnievo.evolution_algorithm.pareto_frontier import ParetoFrontierEvolutionAlgorithm
 from antomnievo.interface.data_inst import DataInst
 from antomnievo.model.antomnievo_data import ProposalResult, RolloutEvalResult

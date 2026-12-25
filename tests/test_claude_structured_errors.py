@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from antomnievo.common.utils.errors import (
-    AgentClassifiedError,
     MAX_RETRY_ATTEMPTS,
+    AgentClassifiedError,
     is_retryable_agent_error,
 )
 from antomnievo.common.utils.trajectory_parser import parse_stream_json
@@ -40,6 +40,10 @@ def install_cli(monkeypatch):
 
 @pytest.mark.parametrize(("event", "expected"), [
     ({"subtype": "success", "is_error": True, "api_error_status": 429, "result": "401 auth"}, ["retryable"]),
+    ({"subtype": "success", "api_error_status": "403", "result": "done"}, ["fatal"]),
+    ({"subtype": "error_during_execution", "errors": ["rate_limit_error"]}, ["retryable"]),
+    ({"subtype": "error_during_execution", "errors": ["rate_limit_exceeded"]}, ["retryable"]),
+    ({"subtype": "error_during_execution", "errors": ["overloaded_error"]}, ["retryable"]),
     ({"subtype": "success", "is_error": True, "api_error_status": 401, "result": "HTTP 503"}, ["fatal"]),
     ({"subtype": "success", "is_error": True, "api_error_status": 400, "result": "429"}, ["unknown"]),
     ({"subtype": "success", "is_error": True, "api_error_status": 529, "result": "unavailable"}, ["retryable"]),
@@ -103,3 +107,19 @@ def test_success_result_with_incidental_numbers_not_failure():
     )
     trajectory, _ = parse_stream_json(output.decode())
     assert trajectory.errors == []
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_separate_limits_is_not_a_gateway_failure(install_cli, tmp_path, exit_code):
+    text = "Invalid configuration: separate limits must be positive"
+    raw = _stream({"type": "result", "subtype": "error_during_execution", "errors": [text]})
+    cli_mock = install_cli(raw if not exit_code else b"", exit_code, text.encode())
+    proposer = ClaudeCodeProposer(Mock(), Mock(), Mock())
+    if exit_code:
+        with pytest.raises(AgentClassifiedError) as exc:
+            asyncio.run(proposer.invoke_agent("p", str(tmp_path)))
+        assert not is_retryable_agent_error(exc.value)
+    else:
+        trajectory, _ = asyncio.run(proposer.invoke_agent("p", str(tmp_path)))
+        assert trajectory.metadata["claude_error_classifications"] == ["unknown"]
+    cli_mock.assert_awaited_once()

@@ -145,7 +145,7 @@ async def test_required_version(settings, monkeypatch, reported, exit_code, pass
 
 @pytest.mark.asyncio
 async def test_preflight_conflict_prevents_cli_launch(settings, monkeypatch):
-    cwd, env, config_dir, _ = settings
+    cwd, _env, config_dir, _ = settings
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_dir))
     write_json(config_dir / "settings.json", {"disableAllHooks": True})
     launch = AsyncMock()

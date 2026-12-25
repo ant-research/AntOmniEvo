@@ -7,7 +7,10 @@ Usage: python diff_dirs.py <old_dir> <new_dir> [--max-lines N]
 import argparse
 import difflib
 import os
+import re
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from itertools import chain, islice
 
 _DEFAULT_MAX_LINES = 1000
 
@@ -31,16 +34,15 @@ def compare_dirs(old_dir: str, new_dir: str, max_lines: int = 0) -> DiffResult:
     Returns:
         DiffResult with diff_text and files_modified (relative paths).
     """
+    return _render_diff(_file_diffs(old_dir, new_dir), max_lines)
+
+
+def _file_diffs(old_dir: str, new_dir: str) -> Iterator[tuple[str, str]]:
     all_rel_paths: set[str] = set()
     for d in (old_dir, new_dir):
         for root, _, files in os.walk(d):
             for fname in files:
                 all_rel_paths.add(os.path.relpath(os.path.join(root, fname), d))
-
-    parts: list[str] = []
-    total_lines = 0
-    skipped_files: list[str] = []
-    files_modified: list[str] = []
 
     for rel_path in sorted(all_rel_paths):
         old_path = os.path.join(old_dir, rel_path)
@@ -61,8 +63,6 @@ def compare_dirs(old_dir: str, new_dir: str, max_lines: int = 0) -> DiffResult:
         if old_exists == new_exists and old_lines == new_lines:
             continue
 
-        files_modified.append(rel_path)
-
         diff = difflib.unified_diff(
             old_lines,
             new_lines,
@@ -76,8 +76,22 @@ def compare_dirs(old_dir: str, new_dir: str, max_lines: int = 0) -> DiffResult:
             old_label = f"a/{rel_path}" if old_exists else "/dev/null"
             new_label = f"b/{rel_path}" if new_exists else "/dev/null"
             diff_text = f"--- {old_label}\n+++ {new_label}\n"
-        diff_lines = diff_text.count("\n") + (1 if diff_text and not diff_text.endswith("\n") else 0)
+        yield rel_path, diff_text
 
+
+def _line_count(text: str) -> int:
+    return text.count("\n") + int(not text.endswith("\n"))
+
+
+def _render_diff(changes: Iterable[tuple[str, str]], max_lines: int) -> DiffResult:
+    parts: list[str] = []
+    total_lines = 0
+    skipped_files: list[str] = []
+    files_modified: list[str] = []
+
+    for rel_path, diff_text in changes:
+        files_modified.append(rel_path)
+        diff_lines = _line_count(diff_text)
         if max_lines > 0 and total_lines + diff_lines > max_lines:
             remaining = max_lines - total_lines
             if remaining > 0:
@@ -98,6 +112,33 @@ def compare_dirs(old_dir: str, new_dir: str, max_lines: int = 0) -> DiffResult:
         diff_text="\n".join(parts),
         files_modified=files_modified,
     )
+
+
+def matches_changelog(old_dir: str, new_dir: str, files: list[str], diff: str) -> bool:
+    """Verify the CLI rendering, including custom --max-diff-lines limits.
+
+    File separators are not charged to the line budget. The footer identifies
+    the first omitted or partial file, even at an exact file boundary.
+    """
+    changes = _file_diffs(old_dir, new_dir)
+    # Even an allegedly complete diff need not retain more than its claimed length.
+    limit = _line_count(diff) + 1
+    footer = re.search(r"\n\n\.\.\. (\d+) file\(s\) truncated: [^\n]*\Z", diff)
+    if footer:
+        first = len(files) - int(footer.group(1))
+        if not 0 <= first < len(files):
+            return False
+        prefix = list(islice(changes, first + 1))
+        if len(prefix) != first + 1:
+            return False
+        limit = sum(_line_count(text) for _, text in prefix[:-1])
+        partial = re.search(r"\n\.\.\. \((\d+) more lines truncated\)\Z", diff[:footer.start()])
+        if partial:
+            limit += _line_count(prefix[-1][1]) - int(partial.group(1))
+        if limit <= 0 or limit > _line_count(diff):
+            return False
+        changes = chain(prefix, changes)
+    return _render_diff(changes, limit) == DiffResult(diff, files)
 
 
 def diff_dirs(old_dir: str, new_dir: str, max_lines: int = _DEFAULT_MAX_LINES) -> str:

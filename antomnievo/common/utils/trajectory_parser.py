@@ -29,6 +29,9 @@ def _claude_result_errors(event: dict[str, Any]) -> list[tuple[str, str]]:
     subtype = event.get("subtype")
     subtype = subtype if isinstance(subtype, str) else ""
     status = event.get("api_error_status")
+    # Some gateway wrappers serialize HTTP codes as strings.
+    if isinstance(status, str) and status.isascii() and len(status) == 3 and status.isdigit():
+        status = int(status)
     # A valid HTTP status explicitly supplied by the SDK is authoritative.
     has_status = type(status) is int and 400 <= status <= 599
     details = event.get("errors")
@@ -73,10 +76,14 @@ def _claude_usage_counters(usage: Any) -> dict[str, int]:
     }
 
 
-def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, UsageStats]:
+def parse_stream_json(
+    raw_output: str | Iterable[str], *, require_result: bool = False
+) -> tuple[Trajectory, UsageStats]:
     """Parse Claude Code stream-json output into a Trajectory and UsageStats.
 
-    Accept a complete string or an iterable of JSON lines. Supported event types:
+    Accept a complete string or an iterable of JSON lines. Live proposers
+    require a successful result before publishing edits. Diagnostic readers
+    can still recover usage from partial streams. Supported event types:
     - "assistant": model turn with text and/or tool_use content blocks
     - "user": tool_result content blocks (matched by tool_use_id)
     - "result": final result text (attached to last model span) with usage stats
@@ -94,6 +101,8 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
     assistant_usage: dict[str, dict[str, int]] = {}
     anonymous_usage: dict[str, int] = {}
     terminal_usage: dict[str, int] = {}
+    completed = False
+    result_count = 0
     errors: list[str] = []
     classifications: list[str] = []
 
@@ -111,6 +120,8 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
             continue
         event_type = event.get("type")
 
+        if event_type in ("assistant", "user"):
+            completed = False
         if event_type == "assistant":
             message = event.get("message", {})
             if not isinstance(message, dict):
@@ -177,6 +188,8 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
                         tool_result_map[tc_id] = str(content_str)
 
         elif event_type == "result":
+            result_count += 1
+            completed = event.get("subtype") == "success" and isinstance(event.get("result"), str)
             result_text = event.get("result", "")
             if current_model_span:
                 current_model_span.output = result_text
@@ -207,6 +220,11 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
         for field in _CLAUDE_USAGE_FIELDS
     }
     stats = UsageStats(**(fallback | terminal_usage))
+    # A tool call alone can look productive even when stdout ended mid-edit.
+    # Leave an entirely empty session to the existing empty-response retry policy.
+    if require_result and root_spans and not errors and (not completed or result_count != 1):
+        errors.append("Claude Code stream must contain exactly one successful terminal result")
+        classifications.append("unknown")
     metadata = {"claude_error_classifications": classifications} if errors else {}
     return Trajectory(root_span_list=root_spans, errors=errors, metadata=metadata), stats
 

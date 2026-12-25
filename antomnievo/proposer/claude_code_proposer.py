@@ -1,6 +1,8 @@
+import asyncio
 import os
 import tempfile
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 
 from antomnievo.common.utils.errors import AgentClassifiedError
@@ -24,6 +26,8 @@ from antomnievo.proposer.utils.claude_code_utils import (
     invoke_claude_code,
 )
 from antomnievo.proposer.utils.trajectory_utils import find_degenerate_ending
+
+_parse_completion = partial(parse_stream_json, require_result=True)
 
 
 class ClaudeCodeProposer(BaseProposer):
@@ -145,7 +149,7 @@ class ClaudeCodeProposer(BaseProposer):
                     return True
 
             try:
-                trajectory, stats = await invoke_claude_code(prompt, cwd, self._config, parse_fn=parse_stream_json)
+                trajectory, stats = await invoke_claude_code(prompt, cwd, self._config, parse_fn=_parse_completion)
             except Exception as exc:
                 if changed():
                     raise AgentClassifiedError(
@@ -164,10 +168,12 @@ class ClaudeCodeProposer(BaseProposer):
         return await self._invoke_agent_with_retry("Claude Code", invoke_once)
 
     async def _invoke_analysis_agent(
-        self, prompt: str, parent_meta: CandidateMeta, result_path: str,
+        self, prompt: str, parent_meta: CandidateMeta, result_path: str, *, data_id: str, run_files: list[str],
     ) -> tuple[Trajectory, UsageStats]:
         return await self._invoke_agent_with_retry(
-            "Claude Code", lambda: self._staged_attempt(prompt, parent_meta, result_path)
+            "Claude Code", lambda: self._staged_attempt(
+                prompt, parent_meta, result_path, data_id=data_id, run_files=run_files
+            )
         )
 
     async def _invoke_mutation_agent(
@@ -178,7 +184,8 @@ class ClaudeCodeProposer(BaseProposer):
         )
 
     async def _staged_attempt(
-        self, prompt: str, meta: CandidateMeta, result_path: str | None = None,
+        self, prompt: str, meta: CandidateMeta, result_path: str | None = None, *,
+        data_id: str | None = None, run_files: list[str] | None = None,
     ) -> tuple[Trajectory, UsageStats]:
         # Keep the staging root on the publication filesystem. Each attempt
         # starts from the unchanged real candidate. Concurrent analysis calls
@@ -186,20 +193,7 @@ class ClaudeCodeProposer(BaseProposer):
         root = Path(meta.data_dir if result_path is not None else meta.artifact_dir).absolute().parent
         with tempfile.TemporaryDirectory(prefix=".claude-attempt-", dir=root, ignore_cleanup_errors=True) as temp:
             try:
-                attempt = ClaudeAttemptWorkspace(meta.artifact_dir, meta.data_dir, temp)
-                cwd = attempt.staged_data if result_path is not None else attempt.staged_artifact
-                before = file_state(attempt.analysis_output(result_path)) if result_path is not None else None
                 changelog = self.candidate_store.changelog_path(meta.candidate_id)
-                # A staged cwd must not accidentally change which configured
-                # user settings (or a path-qualified executable) are used.
-                original_cwd = Path(meta.data_dir if result_path is not None else meta.artifact_dir)
-                config = self._config
-                config_dir = config.config_dir or os.environ.get("CLAUDE_CONFIG_DIR")
-                if config_dir and not Path(config_dir).is_absolute():
-                    config = replace(config, config_dir=str((original_cwd / config_dir).absolute()))
-                executable = config.claude_code_path
-                if not Path(executable).is_absolute() and any(sep and sep in executable for sep in (os.sep, os.altsep)):
-                    config = replace(config, claude_code_path=str((original_cwd / executable).absolute()))
 
                 def live_state():
                     return (
@@ -216,12 +210,38 @@ class ClaudeCodeProposer(BaseProposer):
                     except (OSError, ValueError):
                         # Removed/redirected outputs cannot be trusted either.
                         return True
+
+                staging = asyncio.create_task(asyncio.to_thread(
+                    ClaudeAttemptWorkspace, meta.artifact_dir, meta.data_dir, temp,
+                    changelog_path=changelog, result_path=result_path, run_files=run_files or [],
+                ))
+                try:
+                    attempt = await asyncio.shield(staging)
+                except asyncio.CancelledError:
+                    # A worker thread cannot be cancelled. Join it before removing its directory.
+                    await asyncio.gather(staging, return_exceptions=True)
+                    raise
+                if live_changed():
+                    raise ValueError("Live candidate changed while copying attempt inputs")
+                cwd = attempt.staged_data if result_path is not None else attempt.staged_artifact
+                before = file_state(attempt.analysis_output(result_path)) if result_path is not None else None
+                # A staged cwd must not accidentally change which configured
+                # user settings (or a path-qualified executable) are used.
+                original_cwd = Path(meta.data_dir if result_path is not None else meta.artifact_dir)
+                config = self._config
+                config_dir = config.config_dir or os.environ.get("CLAUDE_CONFIG_DIR")
+                if config_dir and not Path(config_dir).is_absolute():
+                    config = replace(config, config_dir=str((original_cwd / config_dir).absolute()))
+                executable = config.claude_code_path
+                if not Path(executable).is_absolute() and any(sep and sep in executable for sep in (os.sep, os.altsep)):
+                    config = replace(config, claude_code_path=str((original_cwd / executable).absolute()))
+
             except (OSError, ValueError) as exc:
                 raise AgentClassifiedError(f"Could not stage Claude Code attempt: {exc}", "unknown") from exc
 
             try:
                 trajectory, stats = await invoke_claude_code(
-                    attempt.prompt(prompt), str(cwd), config, parse_fn=parse_stream_json
+                    attempt.prompt(prompt), str(cwd), config, parse_fn=_parse_completion
                 )
             except Exception as exc:
                 if live_changed():
@@ -242,7 +262,8 @@ class ClaudeCodeProposer(BaseProposer):
             if not trajectory.errors and not find_degenerate_ending(trajectory):
                 try:
                     if result_path is not None:
-                        attempt.publish_analysis(result_path, before)
+                        assert data_id is not None
+                        attempt.publish_analysis(result_path, before, data_id)
                     else:
                         attempt.publish_mutation(changelog)
                 except (OSError, ValueError) as exc:

@@ -10,33 +10,57 @@ import os
 import re
 import shutil
 import stat
+import time
 from pathlib import Path
 
-from antomnievo.common.utils.fs_utils import snapshot_files
+from antomnievo.common.utils.fs_utils import file_written_since, snapshot_files
+from antomnievo.model.candidate_data import ChangeLogEntry
+from antomnievo.proposer.scripts.diff_dirs import matches_changelog
+from antomnievo.proposer.scripts.validate_analysis import validate_analysis_file
+from antomnievo.proposer.scripts.validate_changelog import validate_changelog_lines
 
 
-def _plain_tree(root: Path, *, skip_validation: bool = False) -> None:
+def _plain_tree(root: Path) -> None:
     """Do not follow links to the live candidate or publish special files."""
     if not root.is_dir() or root.is_symlink():
         raise ValueError("Expected a regular attempt directory")
     for directory, dirs, files in os.walk(root):
-        if skip_validation and Path(directory) == root and "val_system_run" in dirs:
-            dirs.remove("val_system_run")
         for name in dirs + files:
             path = Path(directory, name)
             if not (stat.S_ISDIR(path.lstat().st_mode) or stat.S_ISREG(path.lstat().st_mode)):
                 raise ValueError("Attempt workspace contains a symlink or special file")
 
 
-def _copy_tree(source: Path, target: Path, *, skip_validation: bool = False) -> None:
-    _plain_tree(source, skip_validation=skip_validation)
+def _data_path(root: Path, path: str) -> Path:
+    """Only stage regular inputs below the candidate's non-validation data tree."""
+    relative = Path(path).absolute().relative_to(root)
+    if not relative.parts or ".." in relative.parts or relative.parts[0] == "val_system_run":
+        raise ValueError("Invalid attempt data path")
+    if root.is_symlink() or any((root / parent).is_symlink() for parent in relative.parents):
+        raise ValueError("Attempt data path contains a symlink")
+    return relative
 
-    def ignore(directory, names):
-        if skip_validation and Path(directory) == source:
-            return {"val_system_run"} & set(names)
-        return set()
 
-    shutil.copytree(source, target, symlinks=True, ignore=ignore)
+def _validate_changes(prior: bytes, proposed: bytes, artifact: Path, staged: Path) -> None:
+    if not proposed.startswith(prior):
+        raise ValueError("The successful attempt did not preserve the existing changelog")
+    suffix = proposed[len(prior):]
+    if prior and not prior.endswith(b"\n") and not suffix.startswith(b"\n"):
+        raise ValueError("New changelog entries must begin on a separate line")
+    if suffix and not suffix.endswith(b"\n"):
+        raise ValueError("New changelog entries must end with a newline")
+    # Historical entries are immutable and may predate today's schema.
+    lines = [line for line in suffix.decode().split("\n") if line.strip()]
+    if not lines:
+        raise ValueError("Artifact edits require a new changelog entry")
+    errors = validate_changelog_lines(lines)
+    if errors:
+        raise ValueError(f"Invalid changelog entry: {errors[0]}")
+    # append-changelog compares the parent against the whole candidate each time.
+    # Its last entry must still describe the final artifact, including later edits.
+    entry = ChangeLogEntry.model_validate_json(lines[-1])
+    if not matches_changelog(str(artifact), str(staged), entry.files_modified, entry.diff):
+        raise ValueError("Changelog does not match the final artifact changes")
 
 
 def file_state(path: Path) -> tuple[int, int, int, int] | None:
@@ -75,16 +99,38 @@ def live_tree_state(root: Path) -> dict[str, tuple[int, ...]]:
 class ClaudeAttemptWorkspace:
     """One attempt's copied artifact/data trees and explicitly allowed outputs."""
 
-    def __init__(self, artifact_dir: str, data_dir: str, temp_dir: str):
+    def __init__(
+        self, artifact_dir: str, data_dir: str, temp_dir: str, *,
+        changelog_path: str, result_path: str | None, run_files: list[str],
+    ):
+        self.started = time.time()
         self.artifact = Path(artifact_dir).absolute()
         self.data = Path(data_dir).absolute()
         self.temp = Path(temp_dir)
         self.staged_artifact = self.temp / "artifact"
         self.staged_data = self.temp / "data"
-        _copy_tree(self.artifact, self.staged_artifact)
-        # Validation records are neither a legitimate analysis input nor an
-        # output. Don't materialize them in the staged workspace.
-        _copy_tree(self.data, self.staged_data, skip_validation=True)
+        _plain_tree(self.artifact)
+        shutil.copytree(self.artifact, self.staged_artifact, symlinks=True)
+        self.staged_data.mkdir()
+        # Stage the run files listed in this prompt, not every run for every data ID.
+        optional_inputs = [changelog_path]
+        if result_path is not None:
+            optional_inputs.append(result_path)
+        for source in [*optional_inputs, *run_files]:
+            relative = _data_path(self.data, source)
+            target = self.staged_data / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if file_state(self.data / relative) is not None:
+                shutil.copy2(self.data / relative, target, follow_symlinks=False)
+                if source == changelog_path and target.stat().st_size:
+                    # A historical final JSONL line may lack a terminator. Add the
+                    # separator only in the private copy before the CLI appends.
+                    with target.open("rb+") as log:
+                        log.seek(-1, os.SEEK_END)
+                        if log.read(1) != b"\n":
+                            log.write(b"\n")
+            elif source not in optional_inputs:
+                raise ValueError(f"Missing analysis input: {relative}")
         self._artifact_before = snapshot_files(str(self.staged_artifact))
         self._mapping = {
             str(self.artifact): str(self.staged_artifact),
@@ -100,12 +146,15 @@ class ClaudeAttemptWorkspace:
     def analysis_output(self, result_path: str) -> Path:
         return self.staged_data / Path(result_path).absolute().relative_to(self.data)
 
-    def publish_analysis(self, result_path: str, before: tuple[int, int, int, int] | None) -> None:
+    def publish_analysis(self, result_path: str, before: tuple[int, int, int, int] | None, data_id: str) -> None:
         _plain_tree(self.staged_data)
         staged = self.analysis_output(result_path)
         after = file_state(staged)
-        if after is None or after == before:
+        if after is None or after == before or not file_written_since(str(staged), self.started):
             raise ValueError("Analysis result file was not written by the successful attempt")
+        errors = validate_analysis_file(str(staged), expected_data_id=data_id)
+        if errors:
+            raise ValueError(f"Invalid analysis result: {errors[0]}")
         dest = Path(result_path).absolute()
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(staged, dest)
@@ -121,16 +170,14 @@ class ClaudeAttemptWorkspace:
         staged_changelog = self.staged_data / changelog.relative_to(self.data)
         prior = changelog.read_bytes() if file_state(changelog) is not None else b""
         proposed = staged_changelog.read_bytes() if file_state(staged_changelog) is not None else b""
-        if not proposed.startswith(prior):
-            raise ValueError("The successful attempt did not preserve the existing changelog")
+        _validate_changes(prior, proposed, self.artifact, self.staged_artifact)
         # Keep the original until both publications have succeeded. A
         # cancelled/failed invocation never reaches here.
         backup = self.temp / "previous-artifact"
         os.replace(self.artifact, backup)
         try:
             os.replace(self.staged_artifact, self.artifact)
-            if proposed != prior:
-                os.replace(staged_changelog, changelog)
+            os.replace(staged_changelog, changelog)
         except BaseException:
             if self.artifact.exists():
                 os.replace(self.artifact, self.staged_artifact)

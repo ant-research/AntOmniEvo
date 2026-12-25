@@ -24,8 +24,8 @@ from antomnievo.common.utils.errors import (
     AgentTimeoutError,
     classify_claude_error_text,
 )
-from antomnievo.common.utils.trajectory_parser import parse_stream_json
 from antomnievo.common.utils.subprocess_utils import communicate_with_timeout
+from antomnievo.common.utils.trajectory_parser import parse_stream_json
 
 logger = logging.getLogger(__name__)
 
