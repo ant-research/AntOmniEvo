@@ -12,16 +12,78 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
+from antomnievo.common.utils.errors import classify_claude_error_text
 from antomnievo.model.trajectory import Span, Trajectory
 from antomnievo.model.usage_stats import UsageStats
 
 logger = logging.getLogger(__name__)
 
 
-def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, UsageStats]:
+def _claude_result_errors(event: dict[str, Any]) -> list[tuple[str, str]]:
+    """Classify only terminal result diagnostics, never assistant/tool text or usage.
+
+    The success arm of SDKResultMessage may carry is_error/api_error_status;
+    the abort arm uses errors[]. Older CLI versions expose result text instead.
+    See https://code.claude.com/docs/en/agent-sdk/typescript#sdkresultmessage.
+    """
+    subtype = event.get("subtype")
+    subtype = subtype if isinstance(subtype, str) else ""
+    status = event.get("api_error_status")
+    # Some gateway wrappers serialize HTTP codes as strings.
+    if isinstance(status, str) and status.isascii() and len(status) == 3 and status.isdigit():
+        status = int(status)
+    # A valid HTTP status explicitly supplied by the SDK is authoritative.
+    has_status = type(status) is int and 400 <= status <= 599
+    details = event.get("errors")
+    details = [d.strip() for d in details if isinstance(d, str) and d.strip()] if isinstance(details, list) else []
+    if not (event.get("is_error") or subtype.startswith("error") or has_status or details):
+        return []
+    if not details:
+        result = event.get("result")
+        details = [result.strip()] if isinstance(result, str) and result.strip() else ["(no error text)"]
+    prefix = f"Claude Code session ended with {subtype or 'error'}"
+    if has_status:
+        prefix += f" (HTTP {status})"
+    classified = []
+    for detail in details:
+        if subtype in {"error_max_turns", "error_max_budget_usd", "error_max_structured_output_retries"}:
+            classification = "unknown"
+        elif has_status:
+            if status in {401, 403}:
+                classification = "fatal"
+            elif status == 429 or 500 <= status <= 599:
+                classification = "retryable"
+            else:
+                classification = "unknown"
+        else:
+            classification = classify_claude_error_text(detail)
+        classified.append((f"{prefix}: {detail[:300]}", classification))
+    return classified
+
+
+_CLAUDE_USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens",
+)
+
+
+def _claude_usage_counters(usage: Any) -> dict[str, int]:
+    """Keep observed SDK token counts; missing or invalid values aren't counts."""
+    if not isinstance(usage, dict):
+        return {}
+    return {
+        field: usage[field] for field in _CLAUDE_USAGE_FIELDS
+        if type(usage.get(field)) is int and usage[field] >= 0
+    }
+
+
+def parse_stream_json(
+    raw_output: str | Iterable[str], *, require_result: bool = False
+) -> tuple[Trajectory, UsageStats]:
     """Parse Claude Code stream-json output into a Trajectory and UsageStats.
 
-    Accept a complete string or an iterable of JSON lines. Supported event types:
+    Accept a complete string or an iterable of JSON lines. Live proposers
+    require a successful result before publishing edits. Diagnostic readers
+    can still recover usage from partial streams. Supported event types:
     - "assistant": model turn with text and/or tool_use content blocks
     - "user": tool_result content blocks (matched by tool_use_id)
     - "result": final result text (attached to last model span) with usage stats
@@ -32,8 +94,17 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
     root_spans: list[Span] = []
     current_model_span: Span | None = None
     tool_result_map: dict[str, str] = {}
-    stats = UsageStats()
+    # SDKAssistantMessage wraps a BetaMessage; multiple assistant events may
+    # represent one API turn and share message.id. These counters are cumulative
+    # within that message, so retain each field's maximum, not its sum.
+    # https://code.claude.com/docs/en/agent-sdk/typescript#sdkassistantmessage
+    assistant_usage: dict[str, dict[str, int]] = {}
+    anonymous_usage: dict[str, int] = {}
+    terminal_usage: dict[str, int] = {}
+    completed = False
+    result_count = 0
     errors: list[str] = []
+    classifications: list[str] = []
 
     lines = raw_output.strip().splitlines() if isinstance(raw_output, str) else raw_output
     for line in lines:
@@ -45,11 +116,29 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
         except json.JSONDecodeError:
             continue
 
+        if not isinstance(event, dict):
+            continue
         event_type = event.get("type")
 
+        if event_type in ("assistant", "user"):
+            completed = False
         if event_type == "assistant":
             message = event.get("message", {})
-            content: list[dict[str, Any]] = message.get("content", [])
+            if not isinstance(message, dict):
+                continue
+            message_id = message.get("id")
+            counters = _claude_usage_counters(message.get("usage"))
+            if counters:
+                observed = (
+                    assistant_usage.setdefault(message_id, {})
+                    if isinstance(message_id, str) and message_id.strip()
+                    else anonymous_usage
+                )
+                for field, count in counters.items():
+                    observed[field] = max(observed.get(field, 0), count)
+            content = message.get("content", [])
+            if not isinstance(content, list):
+                content = []
 
             model_span = Span(
                 name="model",
@@ -60,6 +149,8 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
             tool_spans: list[Span] = []
 
             for block in content:
+                if not isinstance(block, dict):
+                    continue
                 if block.get("type") == "tool_use":
                     tool_span = Span(
                         name=block.get("name", "unknown"),
@@ -84,34 +175,32 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
 
         elif event_type == "user":
             message = event.get("message", {})
-            for block in message.get("content", []):
-                if block.get("type") == "tool_result":
+            if not isinstance(message, dict):
+                continue
+            content = message.get("content", [])
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
                     tc_id = block.get("tool_use_id")
                     content_str = block.get("content", "")
                     if tc_id:
                         tool_result_map[tc_id] = str(content_str)
 
         elif event_type == "result":
+            result_count += 1
+            completed = event.get("subtype") == "success" and isinstance(event.get("result"), str)
             result_text = event.get("result", "")
             if current_model_span:
                 current_model_span.output = result_text
 
-            usage = event.get("usage", {})
-            if usage:
-                stats.input_tokens = usage.get("input_tokens", 0)
-                stats.output_tokens = usage.get("output_tokens", 0)
-                stats.cache_creation_input_tokens = usage.get("cache_creation_input_tokens", 0)
-                stats.cache_read_input_tokens = usage.get("cache_read_input_tokens", 0)
+            # Terminal counts already aggregate model calls. Prefer them to
+            # partial assistant observations rather than counting both.
+            terminal_usage.update(_claude_usage_counters(event.get("usage")))
 
-            # Claude Code marks an aborted session on the final result event:
-            # ``is_error: true`` plus a ``subtype`` such as ``error_max_turns``
-            # or ``error_during_execution``. Files edited before the abort are
-            # still on disk, so without this the caller would mistake a
-            # half-finished session for a successful one.
-            subtype = event.get("subtype") or ""
-            if event.get("is_error") or subtype.startswith("error"):
-                detail = str(result_text).strip() or "(no error text)"
-                errors.append(f"Claude Code session ended with {subtype or 'error'}: {detail[:300]}")
+            for diagnostic, classification in _claude_result_errors(event):
+                errors.append(diagnostic)
+                classifications.append(classification)
 
     # Attach any remaining tool results to matching tool spans
     for tc_id, result in tool_result_map.items():
@@ -121,7 +210,23 @@ def parse_stream_json(raw_output: str | Iterable[str]) -> tuple[Trajectory, Usag
                     child.output = {"result": result}
                     break
 
-    return Trajectory(root_span_list=root_spans, errors=errors), stats
+    # Ambiguous anonymous messages could duplicate any identified message or
+    # one another: use only the greatest observed lower bound, never add them.
+    fallback = {
+        field: max(
+            sum(usage.get(field, 0) for usage in assistant_usage.values()),
+            anonymous_usage.get(field, 0),
+        )
+        for field in _CLAUDE_USAGE_FIELDS
+    }
+    stats = UsageStats(**(fallback | terminal_usage))
+    # A tool call alone can look productive even when stdout ended mid-edit.
+    # Leave an entirely empty session to the existing empty-response retry policy.
+    if require_result and root_spans and not errors and (not completed or result_count != 1):
+        errors.append("Claude Code stream must contain exactly one successful terminal result")
+        classifications.append("unknown")
+    metadata = {"claude_error_classifications": classifications} if errors else {}
+    return Trajectory(root_span_list=root_spans, errors=errors, metadata=metadata), stats
 
 
 def _pi_lines(raw_output: "str | Iterable[str]") -> Iterable[str]:

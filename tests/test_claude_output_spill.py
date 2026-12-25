@@ -1,6 +1,7 @@
 """Claude Code output handling, including actual subprocess redirection."""
 
 import asyncio
+import json
 import os
 import stat
 import sys
@@ -236,3 +237,17 @@ async def test_real_interruption_reaps_child(tmp_path, python_agent, cancel):
     with pytest.raises(asyncio.CancelledError if cancel else AgentTimeoutError):
         await task
     assert processes[0].returncode is not None
+
+def test_oversize_result_retains_reported_terminal_usage(monkeypatch, tmp_path):
+    ending = json.dumps({
+        "type": "result", "subtype": "success", "is_error": False,
+        "result": "done", "usage": {"input_tokens": 123, "output_tokens": 7},
+    }).encode()
+    stub_agent(monkeypatch, b"x" * 1000 + b"\n" + ending)
+    monkeypatch.setattr(claude, "_MAX_STDOUT_BYTES", 100)
+    monkeypatch.setattr(claude, "_RESULT_TAIL_BYTES", 500)
+    with pytest.raises(AgentOutputBudgetExceededError) as exc:
+        invoke(tmp_path, parse_fn=parse_stream_json)
+    assert exc.value.usage_stats.input_tokens == 123
+    assert exc.value.usage_stats.output_tokens == 7
+    assert not is_retryable_agent_error(exc.value)

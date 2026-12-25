@@ -18,12 +18,12 @@ import os
 import stat
 import tempfile
 import time
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from antomnievo.common.utils import subprocess_utils
-from antomnievo.common.utils.errors import AgentTimeoutError, is_retryable_agent_error
+from antomnievo.common.utils.errors import AgentEmptyResponseError, AgentTimeoutError, is_retryable_agent_error
 from antomnievo.common.utils.subprocess_utils import communicate_with_timeout, kill_process_tree
 from antomnievo.common.utils.trajectory_parser import _collect_agent_errors, parse_stream_json
 from antomnievo.interface.evaluator import Evaluator
@@ -422,16 +422,16 @@ class TestMutationRejectsAbortedSession:
                 f.write("v1")
             child = store.create_child(root.candidate_id)
 
-            async def aborted_agent(prompt, cwd):
+            async def aborted_agent(prompt, cwd, config, *, parse_fn):
                 with open(os.path.join(cwd, "SKILL.md"), "w") as f:
                     f.write("half-finished edit")
                 raw = _claude_events({"type": "result", "subtype": "error_max_turns", "is_error": True, "result": ""})
                 return parse_stream_json(raw)
 
-            proposer.invoke_agent = aborted_agent
-            result = asyncio.run(proposer._run_mutation_pipeline(
-                root.candidate_id, child.candidate_id, prompt="p", phase_label="Propose",
-            ))
+            with patch.object(claude_code_proposer_mod, "invoke_claude_code", aborted_agent):
+                result = asyncio.run(proposer._run_mutation_pipeline(
+                    root.candidate_id, child.candidate_id, prompt="p", phase_label="Propose",
+                ))
             assert not result.success
             assert "Agent session failed" in result.error_message
             assert "error_max_turns" in result.error_message
@@ -458,9 +458,8 @@ def _claude_degenerate_events(trailing_empty: int = 3) -> str:
 
 
 class TestClaudeDegenerateSession:
-    """find_degenerate_ending is backend-agnostic (it reads span shape), but only
-    the pi proposer called it — a clean-exit Claude session that produced nothing
-    looked successful and its half-finished edits were rolled out."""
+    """Claude uses the same degenerate-ending retry policy as Pi;
+    exhausted retries must never roll out half-finished edits."""
 
     def _proposer(self, tmpdir):
         store = LocalCandidateStore(os.path.join(tmpdir, "ws"))
@@ -485,13 +484,12 @@ class TestClaudeDegenerateSession:
             return parse_fn(raw.splitlines())
         monkeypatch.setattr(claude_code_proposer_mod, "invoke_claude_code", fake_invoke)
 
-    def test_degenerate_clean_exit_lands_in_trajectory_errors(self, tmp_path, monkeypatch):
+    def test_degenerate_clean_exit_retries_and_raises(self, tmp_path, monkeypatch):
         proposer, _root, child = self._proposer(str(tmp_path))
         self._stub_cli(monkeypatch, _claude_degenerate_events())
-        trajectory, _ = asyncio.run(proposer.invoke_agent("p", child.artifact_dir))
-        assert len(trajectory.errors) == 1
-        assert "degenerate" in trajectory.errors[0]
-        assert "empty model responses" in trajectory.errors[0]
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        with pytest.raises(AgentEmptyResponseError, match="empty model responses"):
+            asyncio.run(proposer.invoke_agent("p", child.artifact_dir))
 
     def test_degenerate_session_with_edits_fails_phase_2(self, tmp_path, monkeypatch):
         """The regression this guards: a half-finished edit must not become a candidate."""
@@ -504,11 +502,11 @@ class TestClaudeDegenerateSession:
             return parse_fn(_claude_degenerate_events().splitlines())
 
         monkeypatch.setattr(claude_code_proposer_mod, "invoke_claude_code", fake_invoke)
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
         result = asyncio.run(proposer._run_mutation_pipeline(
             root.candidate_id, child.candidate_id, prompt="p", phase_label="Propose",
         ))
         assert not result.success
-        assert "Agent session failed" in result.error_message
         assert "degenerate" in result.error_message
 
     @pytest.mark.parametrize("subtype", ["success", "error_max_turns"])
@@ -523,7 +521,9 @@ class TestClaudeDegenerateSession:
 
         trajectory, stats = asyncio.run(proposer.invoke_agent("p", child.artifact_dir))
 
-        invoke.assert_awaited_once_with("p", child.artifact_dir, proposer._config, parse_fn=parse_stream_json)
+        invoke.assert_awaited_once_with(
+            "p", child.artifact_dir, proposer._config, parse_fn=claude_code_proposer_mod._parse_completion
+        )
         assert trajectory.root_span_list[-1].output == "Done"
         assert bool(trajectory.errors) == (subtype != "success")
         assert stats.input_tokens == 100

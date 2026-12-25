@@ -80,6 +80,35 @@ async def test_failed_proposal_exhausts_budget_while_scheduler_waits_for_slot(tm
 
 
 @pytest.mark.asyncio
+async def test_raised_proposal_failure_carries_usage_to_budget(tmp_path):
+    opt = optimizer(tmp_path, Budget(max_tokens=100, max_iterations=3))
+    opt._run_and_evaluate = AsyncMock(return_value=rollout())
+    error = RuntimeError("retry exhausted")
+    error.usage_stats = UsageStats(input_tokens=60, output_tokens=40, cache_read_input_tokens=3)
+    opt.proposer.propose.side_effect = error
+
+    await opt.optimize()
+
+    opt.proposer.propose.assert_awaited_once()
+    assert opt.statistics.proposer_usage == error.usage_stats
+
+
+@pytest.mark.asyncio
+async def test_raised_reflection_failure_carries_usage(tmp_path):
+    opt = optimizer(tmp_path, Budget(max_iterations=1), max_reflection_iterations=1)
+    opt._run_and_evaluate = AsyncMock(side_effect=[rollout(score) for score in (0.4, 0.4, 0.3)])
+    opt.proposer.propose.return_value = ProposalResult(stats=UsageStats(input_tokens=7))
+    error = RuntimeError("reflection retry exhausted")
+    error.usage_stats = UsageStats(input_tokens=11, output_tokens=5, cache_creation_input_tokens=13)
+    opt.proposer.reflect.side_effect = error
+
+    await opt.optimize()
+
+    opt.proposer.reflect.assert_awaited_once()
+    assert opt.statistics.proposer_usage == UsageStats(input_tokens=18, output_tokens=5, cache_creation_input_tokens=13)
+
+
+@pytest.mark.asyncio
 async def test_reflection_and_validation_usage_count_once(tmp_path):
     opt = optimizer(tmp_path, Budget(max_iterations=1), max_reflection_iterations=1)
     # Baseline, parent batch, unsuccessful child, reflection child, validation.

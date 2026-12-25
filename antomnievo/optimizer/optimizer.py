@@ -433,6 +433,7 @@ class Optimizer:
         try:
             result = await self.proposer.propose(proposal_task.parent_id, proposal_task.new_id)
         except Exception as e:
+            self.statistics.proposer_usage.add(getattr(e, "usage_stats", None))
             logger.error(f"Proposer failed for {proposal_task.new_id}: {e}")
             self.candidate_store.retire(proposal_task.new_id)
             return None
@@ -655,6 +656,7 @@ class Optimizer:
             try:
                 reflection_result = await self.proposer.reflect(chain, new_id)
             except Exception as e:
+                self.statistics.proposer_usage.add(getattr(e, "usage_stats", None))
                 logger.error(f"Reflection iter {depth}: proposer.reflect raised: {e}")
                 break
 

@@ -6,9 +6,19 @@ Subclasses implement the agent-specific invoke_agent() method.
 import asyncio
 import logging
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 
+from tenacity import retry, stop_after_attempt, wait_exponential, wait_random
+
+from antomnievo.common.utils.errors import (
+    MAX_RETRY_ATTEMPTS,
+    RETRYABLE,
+    AgentClassifiedError,
+    AgentEmptyResponseError,
+    classify_agent_error,
+    log_retry_sleep,
+)
 from antomnievo.common.utils.fs_utils import file_written_since, snapshot_files
 from antomnievo.interface.candidate_store import NO_ANALYSIS_RESULTS, CandidateStore
 from antomnievo.interface.evaluator import Evaluator
@@ -29,7 +39,7 @@ from antomnievo.proposer.utils.reflection_utils import (
     build_attributed_changelog,
     preload_chain_analyses_for_data_id,
 )
-from antomnievo.proposer.utils.trajectory_utils import check_trajectory_issues
+from antomnievo.proposer.utils.trajectory_utils import check_trajectory_issues, find_degenerate_ending
 
 _MTIME_EPS = 1e-6
 _SCRIPT_VALIDATE_ANALYSIS = "validate-analysis"
@@ -120,6 +130,85 @@ class BaseProposer(Proposer):
         """
         ...
 
+    async def _invoke_agent_with_retry(
+        self,
+        backend: str,
+        invoke_once: Callable[[], Awaitable[tuple[Trajectory, UsageStats]]],
+    ) -> tuple[Trajectory, UsageStats]:
+        """Hold the concurrency slot across invocation attempts and backoff."""
+        accumulated = UsageStats()
+
+        async def account_attempt() -> tuple[Trajectory, UsageStats]:
+            try:
+                trajectory, stats = await invoke_once()
+            except Exception as exc:
+                accumulated.add(getattr(exc, "usage_stats", None))
+                raise
+            accumulated.add(stats)
+            return trajectory, stats
+
+        async with self._sem:
+            try:
+                trajectory, _ = await self._invoke_agent_once(backend, account_attempt)
+            except Exception as exc:
+                # Keep the original exception type for callers and retry policy;
+                # its available usage includes all completed attempts.
+                exc.usage_stats = accumulated
+                raise
+            return trajectory, accumulated
+
+    @retry(
+        stop=stop_after_attempt(MAX_RETRY_ATTEMPTS),
+        wait=wait_exponential(multiplier=2, exp_base=2, min=2, max=60) + wait_random(0, 1),
+        retry=RETRYABLE,
+        reraise=True,
+        before_sleep=log_retry_sleep,
+    )
+    async def _invoke_agent_once(
+        self,
+        backend: str,
+        invoke_once: Callable[[], Awaitable[tuple[Trajectory, UsageStats]]],
+    ) -> tuple[Trajectory, UsageStats]:
+        """Retry only transient gateway errors or degenerate clean exits.
+
+        Both raised errors and errors parsed from a clean CLI exit use the
+        same retry policy. Preserve fatal/unknown trajectories (including
+        mixed transient and unknown errors) so the phase can retain the
+        failure evidence; retry only when every reported error is transient.
+        """
+        trajectory, stats = await invoke_once()
+        if trajectory.errors:
+            classifications = trajectory.metadata.get("claude_error_classifications")
+            if classifications is None:
+                classifications = [classify_agent_error(error) for error in trajectory.errors]
+            if len(classifications) == len(trajectory.errors) and all(
+                kind == "retryable" for kind in classifications
+            ):
+                raise AgentClassifiedError(
+                    f"{backend} trajectory transient error: {trajectory.errors[0]}",
+                    "retryable",
+                    trajectory=trajectory,
+                    usage_stats=stats,
+                )
+        else:
+            degenerate = find_degenerate_ending(trajectory)
+            if degenerate:
+                exc = AgentEmptyResponseError(f"{backend} trajectory degenerate: {degenerate}")
+                exc.trajectory = trajectory
+                exc.usage_stats = stats
+                raise exc
+        return trajectory, stats
+
+    async def _invoke_analysis_agent(
+        self, prompt: str, parent_meta: CandidateMeta, result_path: str, *, data_id: str, run_files: list[str],
+    ) -> tuple[Trajectory, UsageStats]:
+        return await self.invoke_agent(prompt, parent_meta.data_dir)
+
+    async def _invoke_mutation_agent(
+        self, prompt: str, new_meta: CandidateMeta,
+    ) -> tuple[Trajectory, UsageStats]:
+        return await self.invoke_agent(prompt, new_meta.artifact_dir)
+
     # ── Public interface ─────────────────────────────────────────────
 
     async def propose(
@@ -140,7 +229,13 @@ class BaseProposer(Proposer):
             logger.error(f"Phase 1 (Analysis) failed: {analyze_result.error_message}")
             return analyze_result
 
-        mutate_result = await self._mutate(parent_candidate_id, new_candidate_id)
+        try:
+            mutate_result = await self._mutate(parent_candidate_id, new_candidate_id)
+        except Exception as exc:
+            logger.exception("Failed preparing mutation")
+            mutate_result = ProposalResult(
+                success=False, error_message=str(exc), stats=getattr(exc, "usage_stats", None)
+            )
 
         # Merge stats from both phases
         merged = UsageStats()
@@ -213,7 +308,7 @@ class BaseProposer(Proposer):
         data_ids_fail = 0
         first_fatal_error: str | None = None
 
-        async def _process(data_id: str, run_names: list[str]) -> tuple[Trajectory, UsageStats] | None:
+        async def _process(data_id: str, run_names: list[str]) -> tuple[Trajectory, UsageStats] | Exception:
             logger.info(f"Phase 1 ({phase_label}): processing data_id={data_id} ({len(run_names)} run(s))")
             try:
                 return await self._analyze_single_data_id(
@@ -228,14 +323,22 @@ class BaseProposer(Proposer):
                     f"Phase 1 ({phase_label}): failed for data_id={data_id}: {e}",
                     exc_info=True,
                 )
-                return None
+                return e
 
         results = await asyncio.gather(
             *[_process(data_id, run_names) for data_id, run_names in run_groups.items()]
         )
         for (data_id, _run_names), result in zip(run_groups.items(), results, strict=False):
-            if result is None:
+            if isinstance(result, Exception):
                 data_ids_fail += 1
+                usage = getattr(result, "usage_stats", None)
+                if usage is not None:
+                    all_stats.append(usage)
+                failed_trajectory = getattr(result, "trajectory", None)
+                if failed_trajectory is not None:
+                    all_trajectories.append(failed_trajectory)
+                if first_fatal_error is None:
+                    first_fatal_error = str(result)
                 continue
             trajectory, stats = result
             all_trajectories.append(trajectory)
@@ -254,15 +357,19 @@ class BaseProposer(Proposer):
             else:
                 data_ids_ok += 1
 
-        if all_trajectories:
-            combined = merge_trajectories(all_trajectories)
-            self.candidate_store.save_analysis_trajectory(
-                parent_candidate_id, new_candidate_id, combined
-            )
-
         aggregated = UsageStats()
         for s in all_stats:
             aggregated.add(s)
+
+        if all_trajectories:
+            try:
+                combined = merge_trajectories(all_trajectories)
+                self.candidate_store.save_analysis_trajectory(
+                    parent_candidate_id, new_candidate_id, combined
+                )
+            except Exception as e:
+                logger.error("Phase 1 (%s): failed to save analysis trajectory: %s", phase_label, e)
+                return ProposalResult(success=False, error_message=str(e), stats=aggregated)
 
         logger.info(
             f"Phase 1 ({phase_label}): {data_ids_ok} succeeded, {data_ids_fail} failed, "
@@ -297,7 +404,10 @@ class BaseProposer(Proposer):
         prompt = prompt_builder(data_id, run_file_paths, parent_meta.candidate_id)
 
         start_ts = datetime.now().timestamp()
-        trajectory, stats = await self.invoke_agent(prompt, parent_meta.data_dir)
+        result_path = self.candidate_store.analysis_result_path(parent_meta.candidate_id, data_id)
+        trajectory, stats = await self._invoke_analysis_agent(
+            prompt, parent_meta, result_path, data_id=data_id, run_files=run_file_paths
+        )
         check_trajectory_issues(trajectory, phase=f"{phase_label}/{data_id}")
 
         if not trajectory.errors:
@@ -310,10 +420,12 @@ class BaseProposer(Proposer):
                 parent_meta.candidate_id, data_id
             )
             if not file_written_since(result_path, start_ts):
-                raise RuntimeError(
+                exc = RuntimeError(
                     f"Phase 1 ({phase_label}): analysis result file was not written "
                     f"for data_id={data_id}: {result_path}"
                 )
+                exc.usage_stats = stats
+                raise exc
 
         return trajectory, stats
 
@@ -492,10 +604,11 @@ class BaseProposer(Proposer):
         start_time = datetime.now()
         new_meta = self.candidate_store.get_meta(new_candidate_id)
 
+        stats = None
         try:
             files_before = snapshot_files(new_meta.artifact_dir)
             logger.info(f"Phase 2 ({phase_label}): invoking propose agent in {new_meta.artifact_dir}")
-            trajectory, stats = await self.invoke_agent(prompt, new_meta.artifact_dir)
+            trajectory, stats = await self._invoke_mutation_agent(prompt, new_meta)
             files_after = snapshot_files(new_meta.artifact_dir)
 
             check_trajectory_issues(trajectory, phase=phase_label)
@@ -527,7 +640,16 @@ class BaseProposer(Proposer):
             return ProposalResult(success=True, stats=stats)
         except Exception as e:
             logger.error(f"Phase 2 ({phase_label}) failed: {e}", exc_info=True)
-            return ProposalResult(success=False, error_message=str(e))
+            failed_trajectory = getattr(e, "trajectory", None)
+            if failed_trajectory is not None:
+                try:
+                    self.candidate_store.save_propose_trajectory(
+                        parent_candidate_id, new_candidate_id, failed_trajectory
+                    )
+                except Exception:
+                    logger.exception("Could not persist failed mutation trajectory")
+            usage = getattr(e, "usage_stats", None)
+            return ProposalResult(success=False, error_message=str(e), stats=usage if usage is not None else stats)
         finally:
             logger.info(f"Phase 2 ({phase_label}): completed for candidate {new_candidate_id}, duration {(datetime.now() - start_time).total_seconds():.1f}s")
 
@@ -629,10 +751,16 @@ class BaseProposer(Proposer):
         # The reflection analysis already incorporates chain context (score
         # history, changelog, prior analyses), so the propose prompt doesn't
         # need extra chain information.
-        mutate_result = await self._mutate(
-            parent_candidate_id=chain.last.candidate_id,
-            new_candidate_id=new_candidate_id,
-        )
+        try:
+            mutate_result = await self._mutate(
+                parent_candidate_id=chain.last.candidate_id,
+                new_candidate_id=new_candidate_id,
+            )
+        except Exception as exc:
+            logger.exception("Failed preparing mutation")
+            mutate_result = ProposalResult(
+                success=False, error_message=str(exc), stats=getattr(exc, "usage_stats", None)
+            )
 
         merged = UsageStats()
         merged.add(analyze_result.stats)

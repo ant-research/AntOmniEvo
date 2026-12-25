@@ -16,6 +16,7 @@ from antomnievo.common.utils.fs_utils import get_latest_mtime, is_noise, snapsho
 from antomnievo.common.utils.trajectory_parser import parse_stream_json
 from antomnievo.interface.candidate_store import CandidateStore
 from antomnievo.interface.evaluator import Evaluator
+from antomnievo.model.candidate_data import RunAnalysis
 from antomnievo.model.trajectory import Span, Trajectory
 from antomnievo.model.tunable_artifact_schema import FileSchema, FolderSchema, TunableArtifactSchema
 from antomnievo.model.usage_stats import UsageStats
@@ -586,14 +587,22 @@ class TestAnalysisResultVerification:
     reliably ends with "no files modified"."""
 
     def _run_analyze(self, proposer, store, parent_meta, fake_invoke):
-        proposer.invoke_agent = fake_invoke
-        return asyncio.run(proposer._analyze_single_data_id(
-            parent_meta=parent_meta,
-            data_id="q1",
-            run_names=["r1"],
-            prompt_builder=lambda data_id, paths, candidate_id: "prompt",
-            phase_label="Analysis",
-        ))
+        run = store.run_file_path(parent_meta.candidate_id, "q1", "r1")
+        os.makedirs(os.path.dirname(run), exist_ok=True)
+        with open(run, "w") as f:
+            f.write("{}")
+
+        async def fake_cli(prompt, cwd, config, *, parse_fn):
+            return await fake_invoke(prompt, cwd)
+
+        with patch("antomnievo.proposer.claude_code_proposer.invoke_claude_code", fake_cli):
+            return asyncio.run(proposer._analyze_single_data_id(
+                parent_meta=parent_meta,
+                data_id="q1",
+                run_names=["r1"],
+                prompt_builder=lambda data_id, paths, candidate_id: "prompt",
+                phase_label="Analysis",
+            ))
 
     def test_missing_result_file_fails(self, proposer, store):
         root = store.create_root()
@@ -604,7 +613,7 @@ class TestAnalysisResultVerification:
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()
 
-        with pytest.raises(RuntimeError, match="analysis result file was not written"):
+        with pytest.raises(RuntimeError, match=r"(?i)analysis result file was not written"):
             self._run_analyze(proposer, store, parent_meta, fake_invoke)
 
     def test_written_result_file_passes(self, proposer, store):
@@ -613,9 +622,10 @@ class TestAnalysisResultVerification:
         result_path = store.analysis_result_path(root.candidate_id, "q1")
 
         async def fake_invoke(prompt, cwd):
-            os.makedirs(os.path.dirname(result_path), exist_ok=True)
-            with open(result_path, "w") as f:
-                f.write("{}")
+            staged_result = os.path.join(cwd, os.path.relpath(result_path, parent_meta.data_dir))
+            os.makedirs(os.path.dirname(staged_result), exist_ok=True)
+            with open(staged_result, "w") as f:
+                f.write(RunAnalysis(data_id="q1").model_dump_json())
             return Trajectory(
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()
@@ -640,7 +650,7 @@ class TestAnalysisResultVerification:
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()
 
-        with pytest.raises(RuntimeError, match="analysis result file was not written"):
+        with pytest.raises(RuntimeError, match=r"(?i)analysis result file was not written"):
             self._run_analyze(proposer, store, parent_meta, fake_invoke)
 
 
@@ -651,16 +661,20 @@ class TestProposeGate:
         root = store.create_root()
         child = store.create_child(root.candidate_id)
 
-        async def fake_invoke(prompt, cwd):  # must never be reached
-            raise AssertionError("invoke_agent should not be called")
+        async def fake_invoke(prompt, meta):  # must never be reached
+            raise AssertionError("mutation agent should not be called")
 
-        proposer.invoke_agent = fake_invoke
+        proposer._invoke_mutation_agent = fake_invoke
         result = asyncio.run(proposer._mutate(root.candidate_id, child.candidate_id))
         assert not result.success
         assert "No analysis results" in result.error_message
 
 
 class TestMutationChangeDetection:
+    @pytest.fixture(autouse=True)
+    def _setup_change_log(self, record_change):
+        self.record_change = record_change
+
     def _run_mutation(self, proposer, store, edit):
         root = store.create_root()
         for name in ("SKILL.md", "bad_rule.md"):
@@ -670,14 +684,19 @@ class TestMutationChangeDetection:
 
         async def fake_invoke(prompt, cwd):
             edit(cwd)
+            if snapshot_files(cwd) != snapshot_files(root.artifact_dir):
+                self.record_change(root.artifact_dir, cwd)
             return Trajectory(
                 root_span_list=[Span(name="model", span_type="model", output="ok")]
             ), UsageStats()
 
-        proposer.invoke_agent = fake_invoke
-        return asyncio.run(proposer._run_mutation_pipeline(
-            root.candidate_id, child.candidate_id, prompt="p", phase_label="Propose",
-        ))
+        async def fake_cli(prompt, cwd, config, *, parse_fn):
+            return await fake_invoke(prompt, cwd)
+
+        with patch("antomnievo.proposer.claude_code_proposer.invoke_claude_code", fake_cli):
+            return asyncio.run(proposer._run_mutation_pipeline(
+                root.candidate_id, child.candidate_id, prompt="p", phase_label="Propose",
+            ))
 
     def test_delete_only_edit_counts_as_change(self, proposer, store):
         result = self._run_mutation(proposer, store, lambda cwd: os.remove(os.path.join(cwd, "bad_rule.md")))

@@ -1,17 +1,3 @@
-from tenacity import (
-    retry,
-    stop_after_attempt,
-    wait_exponential,
-    wait_random,
-)
-
-from antomnievo.common.utils.errors import (
-    MAX_RETRY_ATTEMPTS,
-    RETRYABLE,
-    AgentEmptyResponseError,
-    classify_agent_error,
-    log_retry_sleep,
-)
 from antomnievo.common.utils.trajectory_parser import parse_pi_json_output
 from antomnievo.interface.candidate_store import CandidateStore
 from antomnievo.interface.evaluator import Evaluator
@@ -28,7 +14,6 @@ from antomnievo.proposer.utils.pi_coding_agent_utils import (
     Provider,
     invoke_pi_coding_agent,
 )
-from antomnievo.proposer.utils.trajectory_utils import find_degenerate_ending
 
 
 class PiCodingAgentProposer(BaseProposer):
@@ -91,59 +76,8 @@ class PiCodingAgentProposer(BaseProposer):
         )
 
     async def invoke_agent(self, prompt: str, cwd: str) -> tuple[Trajectory, UsageStats]:
-        """Invoke Pi Coding Agent CLI and return parsed trajectory and stats.
-
-        Retries transient gateway errors (429 / rate-limit / 5xx / overloaded)
-        via tenacity (see ``_invoke_pi_once``), bounded to ``MAX_RETRY_ATTEMPTS``.
-        Auth (401/403) and unknown errors surface immediately.
-
-        The semaphore is held across backoff sleeps — intentional backpressure:
-        while one invocation recovers from a rate limit we don't launch more
-        concurrent calls that would pile on 429s. Pi itself does no internal 429
-        retry, so without this a single rate-limit hit aborts the whole phase.
-        """
-        async with self._sem:
-            return await self._invoke_pi_once(prompt, cwd)
-
-    @retry(
-        stop=stop_after_attempt(MAX_RETRY_ATTEMPTS),
-        wait=wait_exponential(multiplier=2, exp_base=2, min=2, max=60)
-        + wait_random(0, 1),
-        retry=RETRYABLE,
-        reraise=True,
-        before_sleep=log_retry_sleep,
-    )
-    async def _invoke_pi_once(
-        self, prompt: str, cwd: str
-    ) -> tuple[Trajectory, UsageStats]:
-        """One Pi invocation + parse; retried by tenacity on transient errors.
-
-        Two transient modes share one exception-based retry path: (1) a non-zero
-        Pi exit raises a retryable ``RuntimeError`` (429 in stderr) from
-        ``invoke_pi_coding_agent``, and (2) a clean exit whose parsed trajectory
-        carries a rate-limit error span is surfaced as a ``RuntimeError`` here
-        so tenacity retries it the same way. Fatal (401/403) and unknown
-        trajectory errors are NOT raised — the trajectory is returned as-is for
-        the proposer's ``trajectory.errors`` short-circuit. On exhaustion
-        (``reraise=True``) the original ``RuntimeError`` is re-raised.
-        """
-        # parse_fn streams the NDJSON spill file line-by-line straight into
-        # the parser inside invoke_pi_coding_agent's scope: peak memory is one
-        # event, never the whole session output.
-        trajectory, stats = await invoke_pi_coding_agent(
-            prompt, cwd, self._config, parse_fn=parse_pi_json_output
+        """Invoke Pi with the shared proposer retry and trajectory checks."""
+        return await self._invoke_agent_with_retry(
+            "Pi",
+            lambda: invoke_pi_coding_agent(prompt, cwd, self._config, parse_fn=parse_pi_json_output),
         )
-        verdicts = [classify_agent_error(e) for e in trajectory.errors]
-        if "retryable" in verdicts and "fatal" not in verdicts:
-            err = next(
-                e for e, v in zip(trajectory.errors, verdicts, strict=False) if v == "retryable"
-            )
-            raise RuntimeError(f"Pi trajectory transient error: {err}")
-        if not trajectory.errors:
-            # Empty-response aborts carry no error text, so they never reach
-            # trajectory.errors (Pi exits 0) — detect them by span shape and
-            # join the same retry path as explicit 429s.
-            degenerate = find_degenerate_ending(trajectory)
-            if degenerate:
-                raise AgentEmptyResponseError(f"Pi trajectory degenerate: {degenerate}")
-        return trajectory, stats

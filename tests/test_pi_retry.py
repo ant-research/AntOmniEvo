@@ -71,6 +71,10 @@ def _degenerate_trajectory() -> Trajectory:
         ("antchat 401 服务未授权", "fatal"),
         ("403 Forbidden: invalid api key", "fatal"),
         ("NameError: name '_x' is not defined", "unknown"),
+        ("HTTP 500 Internal Server Error", "unknown"),
+        ("500 server error", "unknown"),
+        ("could not parse record 1500", "unknown"),
+        ("file 500 missing", "unknown"),
         ("", "unknown"),
         # fatal wins over a concurrent retryable marker
         ("429 rate limit but really 401 unauthorized", "fatal"),
@@ -347,3 +351,15 @@ def test_timeout_kills_and_reaps_pi_subprocess():
             asyncio.run(u.invoke_pi_coding_agent("p", "/tmp", cfg))
     assert proc.killed
     assert proc.reaped
+
+
+@pytest.mark.parametrize("other", ["401 unauthorized", "missing executable"])
+def test_mixed_errors_are_not_retried(other):
+    p = _make_proposer()
+    trajectory = Trajectory(root_span_list=[], errors=["429 rate limit", other])
+    invoke = AsyncMock(return_value=(trajectory, UsageStats()))
+    with patch.object(mod, "invoke_pi_coding_agent", invoke), _patch_sleep() as sleep_mock:
+        actual, _ = asyncio.run(p.invoke_agent("p", "/tmp"))
+    assert actual is trajectory
+    invoke.assert_awaited_once()
+    sleep_mock.assert_not_awaited()
